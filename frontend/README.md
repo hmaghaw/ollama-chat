@@ -51,7 +51,7 @@ Open `http://<this-server>:8080`. The green dot in Settings means it reached Oll
 After changing `.env`, run `docker compose up -d`. After editing `nginx.conf.template`, run `docker compose restart`.
 
 ## Using the UI
-- **Top bar**: choose the model for the next message. Each entry lists its capabilities (e.g. `qwen3:4b · tools, thinking, rag`). The bar also shows how much of the loaded model is on the GPU.
+- **Top bar**: GPU/CPU switch with a live indicator (see below), and the model for the next message. Each entry lists its capabilities (e.g. `qwen3:4b · tools, thinking, rag`). The bar also shows how much of the loaded model is on the GPU.
 - **Settings sidebar**:
   - Each model in `models.json` with **Pull** (with progress), **Use** and **✕ delete**
   - **Capability badges** on every model, and **filter buttons** to show only models with that capability
@@ -59,6 +59,32 @@ After changing `.env`, run `docker compose up -d`. After editing `nginx.conf.tem
   - System prompt, temperature, context window, and "show reasoning" for thinking models
 - **Images**: the Image button appears only for models with Vision.
 - Settings are saved in your browser. Chat history only lasts for the current page session.
+
+## GPU or CPU
+**Top bar → `GPU | CPU` switch.** Chooses where the model runs for the next message.
+- **GPU** (default): Ollama puts as many model layers on the GPU as fit.
+- **CPU**: sends Ollama `num_gpu: 0`, so no layers go on the GPU.
+
+Switching makes Ollama **reload** the model, so the first reply after a switch includes a few seconds of loading time.
+
+**The indicator next to the switch** shows where the loaded model is *actually* running, as reported by Ollama (`/api/ps`):
+
+| Indicator | Meaning |
+|---|---|
+| 🟢 `GPU 100%` | Whole model is on the GPU |
+| 🟡 `Mixed · 60% GPU` | Didn't fully fit in VRAM. The rest runs on the CPU, which is slower. Use a smaller model or a smaller context window |
+| 🟠 `CPU` | Running on the CPU (expected in CPU mode) |
+| 🔴 `CPU (GPU not used!)` | GPU mode is on, but Ollama can't use the GPU. See `backend/README.md` → Troubleshooting |
+
+**Every reply** shows its device and speed, e.g. `GPU 100% · 160 tokens · 85.0 tok/s`.
+
+**Settings → GPU vs CPU speed test** runs the same prompt (same seed, 160 tokens) with the current model on the GPU and then on the CPU. It shows:
+- **Gen tok/s**: how fast the answer is written. This is the speed you notice while chatting.
+- **Prompt tok/s**: how fast your input is read. This matters for long prompts and RAG.
+- **Load**: time to load the model into memory.
+- A summary such as "GPU generates 9× faster than CPU".
+
+The CPU run can take 20–60 seconds with 4B models.
 
 ## Capability badges
 | Badge | Meaning |
