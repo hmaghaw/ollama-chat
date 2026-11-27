@@ -1,59 +1,68 @@
 # Frontend: Chat UI + model settings
 
-An nginx container that serves the chat page on `UI_PORT` (default **8080**) and forwards `/api` requests to the Ollama backend at `OLLAMA_URL`.
-No GPU needed. It can run on the backend machine or on any other server.
+An nginx container that serves the chat page on `UI_PORT` (default **8080**) and forwards `/api` requests
+to the **FastAPI server** (`../api`) at `API_URL`. It never talks to Ollama directly.
+
+```
+browser ──► frontend (nginx :8080) ──/api──► api/ (FastAPI :8000) ──► backend/ (Ollama :11434)
+```
+No GPU needed. It can run on any machine that can reach the API server.
 
 ```
 frontend/
 ├── docker-compose.yml
-├── .env                  UI port + where the backend is
-├── nginx.conf.template   OLLAMA_URL is filled in at startup
+├── example.env           settings template: copy to .env (UI port, API address, API key)
+├── nginx.conf.template   API_URL and API_KEY are filled in at startup
 ├── html/
-│   ├── index.html        the chat app
-│   └── models.json       the model list shown in Settings (with capabilities)
+│   └── index.html        the chat app (calls the API at /api/...)
 └── README.md
 ```
+The model list (`models.json`) is now in `api/`.
 
 ## Requirements
 - Docker with Compose v2
-- A running backend (see `../backend/README.md`) that this server can reach
+- A running API server (see `../api/README.md`) that this machine can reach
 
-## 1. Point it at the backend
-Edit `.env`:
-```
-# Backend on the same machine (default):
-OLLAMA_URL=http://host.docker.internal:11434
-
-# Backend on another server:
-OLLAMA_URL=http://10.0.0.5:11434
-```
-The port must match `OLLAMA_PORT` in the backend's `.env`.
-
-Check that this server can reach the backend:
+## 1. Point it at the API server
+Create your settings file from the template, then edit it:
 ```bash
-curl http://10.0.0.5:11434/api/version
+cd frontend
+cp example.env .env        # Windows: copy example.env .env
 ```
+In `.env`:
+```
+# API server on the same machine (default):
+API_URL=http://host.docker.internal:8000
+
+# API server on another machine:
+API_URL=http://10.0.0.6:8000
+
+# Only if API_KEY is set in api/.env. Use the same value:
+API_KEY=
+```
+Check that this machine can reach the API: `curl http://10.0.0.6:8000/api/health`
 
 ## 2. Start
 ```bash
-cd frontend
 docker compose up -d
 ```
-Open `http://<this-server>:8080`. The green dot in Settings means it reached Ollama.
+Without a `.env`, the defaults are used (API on the same machine at port 8000). `.env` isn't included in the code (see `.gitignore`).
+Open `http://<this-server>:8080`. A green dot in Settings means the UI reached the API **and** the API reached Ollama.
 
-## Settings (`.env`)
+## Settings (`.env`, created from `example.env`)
 | Variable | Default | Meaning |
 |---|---|---|
 | `UI_PORT` | `8080` | Port the UI is served on |
 | `UI_BIND` | `0.0.0.0` | Use `127.0.0.1` to allow only this machine |
-| `OLLAMA_URL` | `http://host.docker.internal:11434` | Backend address |
+| `API_URL` | `http://host.docker.internal:8000` | FastAPI server address |
+| `API_KEY` | *(empty)* | Same value as `API_KEY` in `api/.env`. nginx adds it to each request, so the browser never sees it |
 
 After changing `.env`, run `docker compose up -d`. After editing `nginx.conf.template`, run `docker compose restart`.
 
 ## Using the UI
 - **Top bar**: GPU/CPU switch with a live indicator (see below), and the model for the next message. Each entry lists its capabilities (e.g. `qwen3:4b · tools, thinking, rag`). The bar also shows how much of the loaded model is on the GPU.
 - **Settings sidebar**:
-  - Each model in `models.json` with **Pull** (with progress), **Use** and **✕ delete**
+  - Each model in `api/models.json` with **Pull** (with progress), **Use** and **✕ delete**
   - **Capability badges** on every model, and **filter buttons** to show only models with that capability
   - *Pull another tag*: any model from the Ollama library
   - System prompt, temperature, context window, and "show reasoning" for thinking models
@@ -72,11 +81,11 @@ Ollama unloads it after `OLLAMA_KEEP_ALIVE` without use (10 minutes by default, 
 ## GPU or CPU
 **Top bar → `GPU | CPU` switch.** Chooses where the model runs for the next message.
 - **GPU** (default): Ollama puts as many model layers on the GPU as fit.
-- **CPU**: sends Ollama `num_gpu: 0`, so no layers go on the GPU.
+- **CPU**: the API sends Ollama `num_gpu: 0`, so no layers go on the GPU.
 
 Switching makes Ollama **reload** the model, so the first reply after a switch includes a few seconds of loading time.
 
-**The indicator next to the switch** shows where the loaded model is *actually* running, as reported by Ollama (`/api/ps`):
+**The indicator next to the switch** shows where the loaded model is *actually* running, as reported by the API (`GET /api/loaded`, which reads Ollama's `/api/ps`):
 
 | Indicator | Meaning |
 |---|---|
@@ -95,6 +104,19 @@ Switching makes Ollama **reload** the model, so the first reply after a switch i
 
 The CPU run can take 20–60 seconds with 4B models.
 
+## Tools
+**Settings → Tools** controls which tools the models can call:
+- **"Let models use tools"** turns tool use on or off for your chats. It only works with models that have the
+  **Tools** badge, and the panel tells you if the current model doesn't.
+- Each tool has a **checkbox** (on/off) and **Test** (run it yourself with arguments you type).
+- **+ HTTP tool** and **+ MCP server** open an editor with a ready-made example to change.
+  **Edit** and **✕** change or remove them. MCP servers also have **Turn off/on**.
+- **↻ Refresh** asks MCP servers for their current tools.
+
+In a chat, every tool call appears in the reply as `🔧 name(arguments) ✓`. Click it to see the result.
+The settings are stored by the API server (`api/data/tools.json`), so they're the same in every browser.
+See `api/README.md` → Tools for the formats and examples.
+
 ## Capability badges
 | Badge | Meaning |
 |---|---|
@@ -106,26 +128,23 @@ The CPU run can take 20–60 seconds with 4B models.
 | **Thinking** | Can reason step by step before answering. |
 | **128K ctx** | Maximum context window. The amount actually used is the *Context window* setting. |
 
-**Where the badges come from:** for **installed** models, the UI asks Ollama (`/api/show`), so they're always accurate.
-For models **not yet pulled**, they come from `html/models.json`.
+**Where the badges come from:** the API works them out (`GET /api/models`). For **installed** models it asks Ollama, so they're always accurate.
+For models **not yet pulled**, they come from `api/models.json`.
 
 > The badges show what each model **can** do. This chat page does plain chat, images and reasoning.
 > Tool calling, MCP and RAG need extra code (a tool runner, an MCP client, or a document index) on top.
 
 ## Changing the model list
-Edit `html/models.json` and refresh the page. No restart needed.
-```json
-{ "tag": "qwen3:4b", "size": "~2.5 GB", "ctx": 262144, "caps": ["tools", "thinking"], "note": "Reasoning and general chat" }
-```
-- `caps`: any of `tools`, `vision`, `thinking`, `embedding`. MCP and RAG are worked out automatically.
-- `ctx`: maximum context window in tokens (used for the RAG badge and the `ctx` label).
-- Both are only used until the model is installed. After that, Ollama's own data takes over.
+The list now lives in the API server: edit `api/models.json` and refresh the page. See `api/README.md`.
 
 ## Security
-The UI has no login, and anyone who can open it can pull and delete models on the backend.
-To use it outside your own network, put it behind a reverse proxy with authentication (e.g. Caddy or nginx with basic auth), or set `UI_BIND=127.0.0.1`.
+The UI has no login, and anyone who can open it can pull and delete models.
+- Setting `API_KEY` stops other programs from calling the API directly, but anyone who can open the UI can still use it.
+- To use the UI outside your own network, put it behind a reverse proxy with authentication (e.g. Caddy or nginx with basic auth), or set `UI_BIND=127.0.0.1`.
 
 ## Troubleshooting
-- **Red dot / "Ollama not reachable"**: `OLLAMA_URL` is wrong, the backend is down, or a firewall blocks the backend port.
-- **Container keeps restarting**: nginx couldn't resolve the host in `OLLAMA_URL`. Use an IP address. Check with `docker compose logs frontend`.
+- **"API not reachable: 502 Bad Gateway"**: the API server is down or `API_URL` is wrong. Check with `curl <API_URL>/api/health`.
+- **"Ollama not reachable at …"**: the UI reached the API, but the API can't reach Ollama. Fix `OLLAMA_URL` in `api/.env`.
+- **"Missing or wrong X-API-Key header"**: `API_KEY` in `frontend/.env` doesn't match `api/.env`. Fix it and run `docker compose up -d`.
+- **Container keeps restarting**: nginx couldn't resolve the host in `API_URL`. Use an IP address. Check with `docker compose logs frontend`.
 - **Replies arrive all at once instead of streaming**: another proxy in front of this one is buffering. Turn buffering off there.

@@ -127,6 +127,33 @@
   .stats .dv { font-weight: 600; }
   .stats .dv.gpu { color: #2e7d5b; } .stats .dv.cpu { color: #b86a1e; } .stats .dv.mixed { color: #9a7a12; }
 
+  /* Tools panel */
+  .tool-group { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 12px 0 6px; display: flex; align-items: center; gap: 6px; }
+  .tool-group .srv-status { text-transform: none; letter-spacing: 0; font-weight: 600; }
+  .tool-group .srv-status.ok { color: #2e7d5b; } .tool-group .srv-status.error { color: var(--danger); } .tool-group .srv-status.off { color: var(--muted); }
+  .tool-group .spacer { flex: 1; }
+  .tool-group .btn { font-size: 11px; padding: 2px 7px; text-transform: none; letter-spacing: 0; }
+  .srv-err { font-size: 11.5px; color: var(--danger); margin: -2px 0 6px; overflow-wrap: anywhere; }
+  .tool { border: 1px solid var(--line); border-radius: 9px; padding: 7px 9px; margin-bottom: 6px; }
+  .tool.off { opacity: .55; }
+  .tool-head { display: flex; align-items: center; gap: 7px; }
+  .tool-head input { accent-color: var(--accent); margin: 0; }
+  .tool-head .tname { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; font-weight: 600; flex: 1; overflow-wrap: anywhere; }
+  .tool-head .btn { font-size: 11px; padding: 2px 7px; }
+  .tool-desc { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .tool-out { font-size: 11.5px; margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code); border-radius: 6px; padding: 5px 7px; max-height: 140px; overflow: auto; }
+  .tool-out.err { color: var(--danger); }
+  .tool-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  #toolEditor textarea { width: 100%; min-height: 230px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; margin-top: 6px; }
+
+  /* Tool calls inside a reply */
+  details.toolcall { font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin: 6px 0 10px; background: var(--panel); }
+  details.toolcall summary { cursor: pointer; color: var(--muted); }
+  details.toolcall summary code { color: var(--ink); }
+  details.toolcall .res-ok { color: #2e7d5b; font-weight: 600; } details.toolcall .res-err { color: var(--danger); font-weight: 600; }
+  details.toolcall pre { margin: 8px 0 2px; max-height: 260px; }
+  .notice { font-size: 12.5px; color: #9a7a12; margin: 0 0 8px; }
+
   /* Speed test */
   .bench table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
   .bench th, .bench td { text-align: right; padding: 4px 4px; border-bottom: 1px solid var(--line); }
@@ -204,7 +231,7 @@
         <dt><span class="cap cap-ctx">128K</span></dt>
         <dd>Maximum context window (tokens). The amount actually used is set under Generation.</dd>
       </dl>
-      <p style="margin:8px 0 0">For installed models, badges come straight from Ollama. For models not yet pulled, they come from <code>models.json</code>.</p>
+      <p style="margin:8px 0 0">For installed models, badges come straight from Ollama. For models not yet pulled, they come from <code>api/models.json</code>.</p>
     </details>
     <div id="modelList"></div>
 
@@ -235,6 +262,25 @@
       </select>
     </label>
     <label class="check"><input type="checkbox" id="thinkToggle" /> Show reasoning (thinking models)</label>
+
+    <div class="section-title">Tools</div>
+    <label class="check"><input type="checkbox" id="useTools" /> Let models use tools</label>
+    <div class="hint" id="toolsHint"></div>
+    <div id="toolList"></div>
+    <div class="tool-actions">
+      <button class="btn" id="addHttpBtn" title="Describe a REST endpoint the model can call">+ HTTP tool</button>
+      <button class="btn" id="addMcpBtn" title="Connect an MCP server (streamable HTTP)">+ MCP server</button>
+      <button class="btn" id="refreshToolsBtn" title="Ask MCP servers for their tools again">↻ Refresh</button>
+    </div>
+    <div id="toolEditor" hidden>
+      <div class="hint" id="toolEditorTitle" style="margin-top:10px"></div>
+      <textarea id="toolEditorText" spellcheck="false"></textarea>
+      <div class="tool-actions">
+        <button class="btn primary" id="toolSaveBtn">Save</button>
+        <button class="btn" id="toolCancelBtn">Cancel</button>
+      </div>
+      <div class="pull-msg" id="toolEditorMsg" style="margin-top:6px"></div>
+    </div>
 
     <div class="section-title">GPU vs CPU speed test</div>
     <div class="bench">
@@ -287,25 +333,23 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 
-let catalog = [];             // from models.json
-let installed = new Map();    // normalized tag -> ollama model info
+let models = [];              // GET /api/models: catalog + installed, with capabilities
 let pulling = new Map();      // tag -> {pct, msg, ctrl}
 let messages = [];            // chat history sent to Ollama
 let pendingImages = [];       // base64 strings (no data: prefix)
 let abortCtrl = null;
 
 const settings = Object.assign(
-  { model: "", system: "", temperature: 0.7, numCtx: 4096, think: false, device: "gpu" },
+  { model: "", system: "", temperature: 0.7, numCtx: 4096, think: false, device: "gpu", useTools: false },
   store.get("settings", {})
 );
 
 const norm = (t) => (t.includes(":") ? t : t + ":latest");
-const info = (tag) => catalog.find((m) => norm(m.tag) === norm(tag)) || {};
+const info = (tag) => models.find((m) => norm(m.tag) === norm(tag)) || {};
+const isInstalled = (tag) => !!info(tag).installed;
 
 /* ---------- Capabilities ----------
-   Installed models: read from Ollama's /api/show (authoritative).
-   Not installed:    from models.json.                                   */
-let live = new Map();          // normalized tag -> { digest, caps:Set, ctx }
+   Worked out by the API (from Ollama for installed models, models.json otherwise). */
 let capFilter = "all";
 
 const CAPS = [
@@ -317,56 +361,13 @@ const CAPS = [
   { id: "thinking",  label: "Thinking",   cls: "cap-thinking" },
 ];
 
-function capsOf(tag) {
-  const l = live.get(norm(tag));
-  const base = l ? new Set(l.caps) : new Set(info(tag).caps || []);
-  const ctx = ctxOf(tag);
-  const isEmbed = isEmbedOnly(tag);
-  // Derived capabilities
-  if (base.has("tools")) base.add("mcp");                     // MCP = tool calling via a client
-  if (!isEmbed && ctx && ctx >= 32768) base.add("rag");       // enough context for retrieved passages
-  if (isEmbed) { base.delete("rag"); base.delete("completion"); }
-  return base;
-}
-
-function ctxOf(tag) {
-  const l = live.get(norm(tag));
-  return (l && l.ctx) || info(tag).ctx || 0;
-}
-
-// Embedding-only models (no "completion" capability) can't be used for chat
-function isEmbedOnly(tag) {
-  const l = live.get(norm(tag));
-  if (l && l.caps.length) return l.caps.includes("embedding") && !l.caps.includes("completion");
-  return (info(tag).caps || []).includes("embedding");
-}
-const canChat = (tag) => !isEmbedOnly(tag);
+const capsOf = (tag) => new Set(info(tag).capabilities || []);
+const ctxOf = (tag) => info(tag).context_length || 0;
+const canChat = (tag) => info(tag).can_chat !== false;   // embedding models can't chat
 
 function fmtCtx(n) {
   if (!n) return "";
   return n >= 1024 ? Math.round(n / 1024) + "K" : String(n);
-}
-
-async function loadLiveCaps() {
-  const jobs = [];
-  for (const [k, m] of installed) {
-    const cached = live.get(k);
-    if (cached && cached.digest === m.digest) continue;
-    jobs.push((async () => {
-      try {
-        const j = await (await api("/show", { method: "POST", body: JSON.stringify({ model: m.name }) })).json();
-        const ctxKey = Object.keys(j.model_info || {}).find((x) => x.endsWith(".context_length"));
-        live.set(k, {
-          digest: m.digest,
-          caps: j.capabilities || [],
-          ctx: ctxKey ? j.model_info[ctxKey] : 0,
-        });
-      } catch { /* older Ollama without capabilities: fall back to models.json */ }
-    })());
-  }
-  for (const k of [...live.keys()]) if (!installed.has(k)) live.delete(k);
-  if (jobs.length) { await Promise.all(jobs); return true; }
-  return false;
 }
 
 function renderFilters() {
@@ -390,7 +391,8 @@ function capBadges(tag) {
 }
 
 /* ============================================================
-   Ollama API helpers (proxied by nginx at /api)
+   API helpers: every call goes to the FastAPI server
+   (the frontend's nginx forwards /api to it, see nginx.conf.template)
    ============================================================ */
 async function api(path, opts = {}) {
   const r = await fetch("/api" + path, {
@@ -399,7 +401,11 @@ async function api(path, opts = {}) {
   });
   if (!r.ok) {
     let msg = r.status + " " + r.statusText;
-    try { const j = await r.json(); if (j.error) msg = j.error; } catch {}
+    try {
+      const j = await r.json();
+      if (typeof j.detail === "string") msg = j.detail;
+      else if (Array.isArray(j.detail)) msg = j.detail.map((d) => d.msg).join("; ");
+    } catch {}
     throw new Error(msg);
   }
   return r;
@@ -424,39 +430,25 @@ async function* ndjson(response) {
   if (buf.trim()) yield JSON.parse(buf);
 }
 
-async function refreshInstalled() {
+async function refreshModels() {
   try {
-    const r = await api("/tags");
-    const j = await r.json();
-    installed = new Map((j.models || []).map((m) => [norm(m.name), m]));
-    const v = await (await api("/version")).json().catch(() => ({}));
-    setStatus(true, `Ollama ${v.version || ""} · ${installed.size} model(s) installed`);
-    renderModels();
-    renderActiveSelect();
-    if (await loadLiveCaps()) { renderModels(); renderActiveSelect(); }
+    const h = await (await api("/health")).json();
+    models = await (await api("/models")).json();
+    const n = models.filter((m) => m.installed).length;
+    setStatus(true, `API ok · Ollama ${h.ollama_version || ""} · ${n} model(s) installed`);
   } catch (e) {
-    setStatus(false, "Ollama not reachable: " + e.message);
-    renderModels();
-    renderActiveSelect();
+    setStatus(false, (/Ollama/.test(e.message) ? "" : "API not reachable: ") + e.message);
   }
+  renderModels();
+  renderActiveSelect();
   refreshLoaded();
 }
 
 /* ---------- Where is the model running? ----------
-   /api/ps reports size (total memory) and size_vram (part on the GPU).
-   100% → GPU, 0% → CPU, in between → split between GPU and CPU.       */
-function deviceOf(m) {
-  if (!m) return null;
-  const pct = m.size ? Math.round((m.size_vram / m.size) * 100) : 0;
-  const kind = pct >= 99 ? "gpu" : pct <= 1 ? "cpu" : "mixed";
-  const label = kind === "gpu" ? "GPU 100%" : kind === "cpu" ? "CPU" : `Mixed · ${pct}% GPU`;
-  return { name: m.name, pct, kind, label };
-}
-
+   GET /api/loaded → [{ name, kind: "gpu"|"cpu"|"mixed", gpu_percent, label }]   */
 async function getLoaded(tag) {
-  const j = await (await api("/ps")).json();
-  const list = j.models || [];
-  return deviceOf(tag ? list.find((m) => norm(m.name) === norm(tag)) : list[0]);
+  const list = await (await api("/loaded")).json();
+  return (tag ? list.find((d) => norm(d.name) === norm(tag)) : list[0]) || null;
 }
 
 async function refreshLoaded() {
@@ -489,31 +481,13 @@ function renderDeviceSwitch() {
   for (const b of $("deviceSwitch").querySelectorAll("button")) b.classList.toggle("on", b.dataset.dev === settings.device);
 }
 
-// Ollama option: num_gpu = number of layers on the GPU. 0 = CPU only; omitted = as many as fit.
-function deviceOptions(device) {
-  return device === "cpu" ? { num_gpu: 0 } : {};
-}
-
-/* ---------- GPU vs CPU speed test ---------- */
-const BENCH_PROMPT = "Explain in about 150 words how a refrigerator keeps food cold.";
-
+/* ---------- GPU vs CPU speed test: POST /api/benchmark, once per device ---------- */
 async function runBenchOnce(model, device) {
-  // Same prompt, same seed, same length cap → the only difference is GPU vs CPU
-  const body = {
-    model, prompt: BENCH_PROMPT, stream: false,
-    options: { temperature: 0, seed: 42, num_predict: 160, num_ctx: 2048, ...deviceOptions(device) },
-  };
-  if (capsOf(model).has("thinking")) body.think = false;   // skip hidden reasoning so both runs write the same kind of text
-  const r = await api("/generate", { method: "POST", body: JSON.stringify(body) });
-  const j = await r.json();
-  const where = await getLoaded(model).catch(() => null);
+  const j = await (await api("/benchmark", { method: "POST", body: JSON.stringify({ model, device }) })).json();
   return {
-    device, where,
-    gen: j.eval_count && j.eval_duration ? j.eval_count / (j.eval_duration / 1e9) : 0,
-    prompt: j.prompt_eval_count && j.prompt_eval_duration ? j.prompt_eval_count / (j.prompt_eval_duration / 1e9) : 0,
-    load: (j.load_duration || 0) / 1e9,
-    total: (j.total_duration || 0) / 1e9,
-    tokens: j.eval_count || 0,
+    device, where: j.ran_on, tokens: j.tokens,
+    gen: j.tokens_per_second, prompt: j.prompt_tokens_per_second,
+    load: j.load_seconds, total: j.total_seconds,
   };
 }
 
@@ -576,11 +550,11 @@ async function pullModel(tag, msgEl) {
   pulling.set(norm(tag), state);
   renderModels();
   try {
-    const r = await api("/pull", { method: "POST", body: JSON.stringify({ model: tag, stream: true }), signal: ctrl.signal });
+    const r = await api("/models/pull", { method: "POST", body: JSON.stringify({ model: tag }), signal: ctrl.signal });
     for await (const ev of ndjson(r)) {
       if (ev.error) throw new Error(ev.error);
       state.msg = ev.status || "";
-      if (ev.total) state.pct = Math.round(((ev.completed || 0) / ev.total) * 100);
+      if (ev.percent != null) state.pct = ev.percent;
       updatePullUI(tag, state, msgEl);
     }
     pulling.delete(norm(tag));
@@ -591,7 +565,7 @@ async function pullModel(tag, msgEl) {
     const text = e.name === "AbortError" ? "Cancelled." : "Pull failed: " + e.message;
     if (msgEl) msgEl.textContent = text; else alertInList(tag, text);
   }
-  await refreshInstalled();
+  await refreshModels();
 }
 
 function updatePullUI(tag, state, msgEl) {
@@ -613,10 +587,10 @@ function alertInList(tag, text) {
 async function deleteModel(tag) {
   if (!confirm(`Delete ${tag} from the server? You can pull it again later.`)) return;
   try {
-    await api("/delete", { method: "DELETE", body: JSON.stringify({ model: tag }) });
+    await api("/models/" + encodeURI(tag), { method: "DELETE" });
     if (norm(settings.model) === norm(tag)) selectModel("");
   } catch (e) { alertInList(tag, "Delete failed: " + e.message); }
-  refreshInstalled();
+  refreshModels();
 }
 
 function selectModel(tag) {
@@ -629,13 +603,13 @@ function selectModel(tag) {
 }
 
 /* ---------- Preload: put the model in memory now, not at the first question ----------
-   A /api/generate request with no prompt just loads the model. It uses the same
-   num_ctx and GPU/CPU options as chat, so the first message doesn't trigger a reload. */
+   POST /api/models/load uses the same num_ctx and GPU/CPU setting as chat,
+   so the first message doesn't trigger a reload. */
 let loadingTag = null;
 let preloadSeq = 0;
 
 async function preload(tag) {
-  if (!tag || !canChat(tag) || !installed.has(norm(tag))) return;
+  if (!tag || !canChat(tag) || !isInstalled(tag)) return;
   const seq = ++preloadSeq;
   loadingTag = tag;
   renderModels();
@@ -643,18 +617,13 @@ async function preload(tag) {
   st.className = "dev";
   st.lastChild.textContent = `Loading ${tag} on ${settings.device.toUpperCase()}…`;
   $("composerHint").textContent = `Loading ${tag}…`;
-  const t0 = performance.now();
   try {
-    await api("/generate", {
+    const j = await (await api("/models/load", {
       method: "POST",
-      body: JSON.stringify({
-        model: tag,
-        options: { num_ctx: Number(settings.numCtx), ...deviceOptions(settings.device) },
-      }),
-    });
+      body: JSON.stringify({ model: tag, device: settings.device, num_ctx: Number(settings.numCtx) }),
+    })).json();
     if (seq !== preloadSeq) return;                // a newer load replaced this one
-    const secs = ((performance.now() - t0) / 1000).toFixed(1);
-    $("composerHint").textContent = `Model: ${tag} · ready (loaded in ${secs} s)`;
+    $("composerHint").textContent = `Model: ${tag} · ready (loaded in ${j.load_seconds.toFixed(1)} s)`;
   } catch (e) {
     if (seq !== preloadSeq) return;
     $("composerHint").textContent = `Could not load ${tag}: ${e.message}`;
@@ -673,16 +642,15 @@ async function preload(tag) {
 function renderModels() {
   const list = $("modelList");
   list.innerHTML = "";
-  // Catalog first, then anything installed that isn't in the catalog
-  const tags = catalog.map((m) => m.tag);
-  for (const k of installed.keys()) if (!tags.some((t) => norm(t) === k)) tags.push(installed.get(k).name);
+  // The API returns installed models first, then the rest in models.json order
+  const tags = models.map((m) => m.tag);
 
   const shown = tags.filter((t) => capFilter === "all" || capsOf(t).has(capFilter));
   if (!shown.length) list.innerHTML = `<div class="empty-filter">No models in the list have this capability.</div>`;
 
   for (const tag of shown) {
     const meta = info(tag);
-    const isInstalled = installed.has(norm(tag));
+    const installedHere = !!meta.installed;
     const p = pulling.get(norm(tag));
     const active = settings.model && norm(settings.model) === norm(tag);
 
@@ -690,14 +658,14 @@ function renderModels() {
     el.className = "model" + (active ? " active" : "");
     el.dataset.tag = norm(tag);
 
-    const sizeOnDisk = isInstalled ? (installed.get(norm(tag)).size / 1e9).toFixed(1) + " GB" : meta.size || "";
+    const sizeOnDisk = meta.size || "";
     el.innerHTML = `
       <div class="name"></div>
       <div class="actions"></div>
       <div class="meta"></div>`;
     el.querySelector(".name").textContent = tag;
     el.querySelector(".meta").textContent = `${sizeOnDisk}${meta.note ? " · " + meta.note : ""}`;
-    if (isInstalled) el.querySelector(".meta").insertAdjacentHTML("beforeend", ` <span class="tag">installed</span>`);
+    if (installedHere) el.querySelector(".meta").insertAdjacentHTML("beforeend", ` <span class="tag">installed</span>`);
     el.insertAdjacentHTML("beforeend", `<div class="tags">${capBadges(tag)}</div>`);
 
     const actions = el.querySelector(".actions");
@@ -705,7 +673,7 @@ function renderModels() {
       const cancel = btn("Cancel", "btn", () => p.ctrl.abort());
       actions.append(cancel);
       el.insertAdjacentHTML("beforeend", `<div class="progress"><div style="width:${p.pct}%"></div></div><div class="pull-msg">${escapeHtml(p.msg)}</div>`);
-    } else if (isInstalled) {
+    } else if (installedHere) {
       actions.append(
         loadingTag && norm(loadingTag) === norm(tag)
           ? btn("Loading…", "btn primary", () => {}, true)
@@ -731,7 +699,7 @@ function btn(label, cls, onClick, disabled = false) {
 function renderActiveSelect() {
   const sel = $("activeModel");
   sel.innerHTML = "";
-  const names = [...installed.values()].map((m) => m.name).filter(canChat);  // embedding models can't chat
+  const names = models.filter((m) => m.installed && m.can_chat).map((m) => m.tag);  // embedding models can't chat
   if (!names.length) {
     sel.append(new Option("No chat models installed — pull one in Settings", ""));
     sel.disabled = true;
@@ -743,14 +711,15 @@ function renderActiveSelect() {
     const short = ["tools", "vision", "thinking", "rag"].filter((x) => c.has(x)).join(", ");
     sel.append(new Option(n + (short ? `  · ${short}` : ""), n));
   }
-  if (!settings.model || !installed.has(norm(settings.model)) || !canChat(settings.model)) {
+  if (!settings.model || !isInstalled(settings.model) || !canChat(settings.model)) {
     settings.model = names[0]; saveSettings(); renderModels();
   }
-  sel.value = installed.get(norm(settings.model)).name;
+  sel.value = info(settings.model).tag;
   updateComposerHint();
 }
 
 function updateComposerHint() {
+  renderToolsHint();
   const vision = capsOf(settings.model || "").has("vision");
   $("attachBtn").style.display = vision ? "" : "none";
   if (!vision) { pendingImages = []; renderAttachments(); }
@@ -758,6 +727,199 @@ function updateComposerHint() {
   const hint = $("composerHint");
   if (!settings.model) { hint.textContent = ""; return; }
   if (!hint.textContent.startsWith(`Model: ${settings.model} `)) hint.textContent = `Model: ${settings.model}`;
+}
+
+/* ============================================================
+   Tools: GET /api/tools, PATCH /api/tools/{name}, PUT /api/tools/config, POST /api/tools/{name}/test
+   ============================================================ */
+let toolState = { tools: [], servers: [] };
+let editing = null;   // { kind: "http"|"mcp", originalName: string|null }
+
+const HTTP_TEMPLATE = {
+  name: "get_weather",
+  description: "Get the current weather for a city. Use it when the user asks about the weather.",
+  method: "GET",
+  url: "https://wttr.in/{city}?format=3",
+  headers: {},
+  parameters: {
+    type: "object",
+    properties: { city: { type: "string", description: "City name, e.g. Cairo" } },
+    required: ["city"],
+  },
+  enabled: true,
+};
+const MCP_TEMPLATE = {
+  name: "my_server",
+  url: "http://host.docker.internal:8765/mcp",
+  headers: {},
+  enabled: true,
+  disabled_tools: [],
+};
+
+async function refreshTools(refresh = false) {
+  try {
+    toolState = await (await api("/tools" + (refresh ? "?refresh=true" : ""))).json();
+  } catch (e) {
+    toolState = { tools: [], servers: [], error: e.message };
+  }
+  renderTools();
+}
+
+function renderToolsHint() {
+  const h = $("toolsHint");
+  if (!settings.useTools) { h.textContent = "Off: models answer without tools."; return; }
+  const n = toolState.tools.filter((t) => t.enabled).length;
+  const model = settings.model;
+  if (model && !capsOf(model).has("tools")) {
+    h.innerHTML = `<span class="err">${escapeHtml(model)} can't use tools.</span> Pick a model with the Tools badge.`;
+  } else {
+    h.textContent = `${n} tool${n === 1 ? "" : "s"} on. The model decides when to call them.`;
+  }
+}
+
+function toolRow(t) {
+  const el = document.createElement("div");
+  el.className = "tool" + (t.enabled ? "" : " off");
+  el.innerHTML = `<div class="tool-head"><input type="checkbox" ${t.enabled ? "checked" : ""} title="On / off" /><span class="tname"></span></div>
+    <div class="tool-desc"></div>`;
+  el.querySelector(".tname").textContent = t.name;
+  el.querySelector(".tool-desc").textContent = t.description || "(no description)";
+  el.querySelector("input").addEventListener("change", (e) => setToolEnabled(t.name, e.target.checked));
+  const head = el.querySelector(".tool-head");
+  head.append(btn("Test", "btn", () => testTool(t, el)));
+  if (t.source === "http") {
+    head.append(btn("Edit", "btn", () => openEditor("http", t.name)), btn("✕", "btn danger", () => removeConfigItem("http", t.name)));
+  }
+  return el;
+}
+
+function renderTools() {
+  const box = $("toolList");
+  box.innerHTML = "";
+  if (toolState.error) {
+    box.innerHTML = `<div class="srv-err">Couldn't load tools: ${escapeHtml(toolState.error)}</div>`;
+    renderToolsHint();
+    return;
+  }
+  const group = (label) => {
+    const g = document.createElement("div");
+    g.className = "tool-group";
+    g.textContent = label;
+    box.append(g);
+    return g;
+  };
+  const builtins = toolState.tools.filter((t) => t.source === "builtin");
+  const https = toolState.tools.filter((t) => t.source === "http");
+  if (builtins.length) { group("Built-in"); builtins.forEach((t) => box.append(toolRow(t))); }
+  if (https.length) { group("HTTP"); https.forEach((t) => box.append(toolRow(t))); }
+  for (const s of toolState.servers) {
+    const g = group(`MCP · ${s.name}`);
+    const st = document.createElement("span");
+    st.className = "srv-status " + s.status;
+    st.textContent = s.status === "ok" ? `● ${s.tool_count} tools` : s.status === "error" ? "● unreachable" : "○ off";
+    const sp = document.createElement("span"); sp.className = "spacer";
+    const onOff = btn(s.enabled ? "Turn off" : "Turn on", "btn", () => setToolEnabled(s.name, !s.enabled));
+    g.append(st, sp, onOff, btn("Edit", "btn", () => openEditor("mcp", s.name)), btn("✕", "btn danger", () => removeConfigItem("mcp", s.name)));
+    if (s.error) {
+      const e = document.createElement("div");
+      e.className = "srv-err";
+      e.textContent = `${s.url}: ${s.error}`;
+      box.append(e);
+    }
+    toolState.tools.filter((t) => t.server === s.name).forEach((t) => box.append(toolRow(t)));
+  }
+  renderToolsHint();
+}
+
+async function setToolEnabled(name, enabled) {
+  try {
+    toolState = await (await api("/tools/" + encodeURIComponent(name), {
+      method: "PATCH", body: JSON.stringify({ enabled }),
+    })).json();
+  } catch (e) { alert("Couldn't change " + name + ": " + e.message); }
+  renderTools();
+}
+
+function exampleArgs(schema) {
+  const out = {};
+  for (const [k, v] of Object.entries((schema && schema.properties) || {})) {
+    out[k] = v.type === "number" || v.type === "integer" ? 1 : v.type === "boolean" ? true : "";
+  }
+  return out;
+}
+
+async function testTool(t, el) {
+  const input = prompt(`Arguments for ${t.name} (JSON):`, JSON.stringify(exampleArgs(t.parameters)));
+  if (input === null) return;
+  let args;
+  try { args = JSON.parse(input || "{}"); } catch { alert("That isn't valid JSON."); return; }
+  let out = el.querySelector(".tool-out");
+  if (!out) { out = document.createElement("div"); el.append(out); }
+  out.className = "tool-out";
+  out.textContent = "Running…";
+  try {
+    const j = await (await api(`/tools/${encodeURIComponent(t.name)}/test`, {
+      method: "POST", body: JSON.stringify({ arguments: args }),
+    })).json();
+    out.className = "tool-out" + (j.ok ? "" : " err");
+    out.textContent = `${j.ok ? "✓" : "✗"} ${j.seconds} s\n${j.result}`;
+  } catch (e) {
+    out.className = "tool-out err";
+    out.textContent = e.message;
+  }
+}
+
+async function getConfig() {
+  return (await api("/tools/config")).json();
+}
+
+async function openEditor(kind, name = null) {
+  editing = { kind, originalName: name };
+  let item = kind === "http" ? HTTP_TEMPLATE : MCP_TEMPLATE;
+  if (name) {
+    const cfg = await getConfig();
+    item = (kind === "http" ? cfg.http_tools : cfg.mcp_servers).find((x) => x.name === name) || item;
+  }
+  $("toolEditorTitle").innerHTML = kind === "http"
+    ? `${name ? "Edit" : "New"} HTTP tool. <code>{placeholders}</code> in the URL are filled from the arguments; other arguments go in the query string (GET) or JSON body (POST). Headers can use <code>\${SECRET}</code> from the API's .env.`
+    : `${name ? "Edit" : "New"} MCP server (streamable HTTP, usually ending in <code>/mcp</code>). A server on the API machine is <code>host.docker.internal</code>.`;
+  $("toolEditorText").value = JSON.stringify(item, null, 2);
+  $("toolEditorMsg").textContent = "";
+  $("toolEditor").hidden = false;
+  $("toolEditorText").focus();
+}
+
+async function saveEditor() {
+  let item;
+  try { item = JSON.parse($("toolEditorText").value); }
+  catch (e) { $("toolEditorMsg").textContent = "Not valid JSON: " + e.message; return; }
+  const msg = $("toolEditorMsg");
+  msg.textContent = "Saving…";
+  try {
+    const cfg = await getConfig();
+    const list = editing.kind === "http" ? cfg.http_tools : cfg.mcp_servers;
+    const i = editing.originalName ? list.findIndex((x) => x.name === editing.originalName) : -1;
+    if (i >= 0) list[i] = item; else list.push(item);
+    toolState = await (await api("/tools/config", { method: "PUT", body: JSON.stringify(cfg) })).json();
+    $("toolEditor").hidden = true;
+    editing = null;
+    renderTools();
+    const srv = toolState.servers.find((s) => s.name === item.name);
+    if (srv && srv.error) alert(`Saved, but the MCP server isn't reachable yet:\n${srv.error}`);
+  } catch (e) {
+    msg.textContent = "Couldn't save: " + e.message;
+  }
+}
+
+async function removeConfigItem(kind, name) {
+  if (!confirm(`Remove ${kind === "http" ? "HTTP tool" : "MCP server"} "${name}"?`)) return;
+  try {
+    const cfg = await getConfig();
+    if (kind === "http") cfg.http_tools = cfg.http_tools.filter((x) => x.name !== name);
+    else cfg.mcp_servers = cfg.mcp_servers.filter((x) => x.name !== name);
+    toolState = await (await api("/tools/config", { method: "PUT", body: JSON.stringify(cfg) })).json();
+  } catch (e) { alert("Couldn't remove: " + e.message); }
+  renderTools();
 }
 
 /* ============================================================
@@ -846,65 +1008,79 @@ async function send() {
   pendingImages = []; renderAttachments();
 
   const model = settings.model;
-  const meta = info(model);
   const el = addMessage("assistant", "", [], model);
   const body = el.querySelector(".body");
   body.innerHTML = `<span class="hint">Loading ${escapeHtml(model)}…</span>`;
 
+  // The API adds the system prompt, applies the GPU/CPU setting and drops `think` for models without it
   const payload = {
     model,
-    stream: true,
-    messages: settings.system ? [{ role: "system", content: settings.system }, ...messages] : messages,
-    options: {
-      temperature: Number(settings.temperature),
-      num_ctx: Number(settings.numCtx),
-      ...deviceOptions(settings.device),          // CPU mode → num_gpu: 0
-    },
+    messages,
+    system: settings.system || null,
+    temperature: Number(settings.temperature),
+    num_ctx: Number(settings.numCtx),
+    device: settings.device,
+    think: capsOf(model).has("thinking") ? !!settings.think : null,
+    use_tools: !!settings.useTools,
   };
-  if (capsOf(model).has("thinking")) payload.think = !!settings.think;
 
   abortCtrl = new AbortController();
   $("sendBtn").hidden = true; $("stopBtn").hidden = false;
 
-  let content = "", thinking = "", last = null;
+  // A reply is a sequence of parts: text, tool calls (with results) and notices, in the order they happened
+  let content = "", thinking = "", last = null, turnMessages = null;
+  const parts = [];
+  const addText = (t) => {
+    const p = parts[parts.length - 1];
+    if (p && p.kind === "text") p.text += t; else parts.push({ kind: "text", text: t });
+  };
   const paint = () => {
     let html = "";
-    if (thinking) html += `<details class="think"${content ? "" : " open"}><summary>Reasoning</summary>${md(thinking)}</details>`;
-    html += md(content) || (thinking ? "" : `<span class="hint">…</span>`);
+    if (thinking) html += `<details class="think"${content || parts.length ? "" : " open"}><summary>Reasoning</summary>${md(thinking)}</details>`;
+    for (const p of parts) {
+      if (p.kind === "text") html += md(p.text);
+      else if (p.kind === "notice") html += `<p class="notice">⚠ ${escapeHtml(p.text)}</p>`;
+      else {
+        const args = escapeHtml(JSON.stringify(p.args));
+        const state = p.result === null ? `<span class="hint">running…</span>`
+          : `<span class="${p.ok ? "res-ok" : "res-err"}">${p.ok ? "✓" : "✗"}</span> <span class="hint">${p.seconds} s</span>`;
+        html += `<details class="toolcall"><summary>🔧 <code>${escapeHtml(p.name)}(${args})</code> ${state}</summary>`
+              + (p.result === null ? "" : `<pre><code>${escapeHtml(p.result)}</code></pre>`) + `</details>`;
+      }
+    }
+    if (!parts.length && !thinking) html += `<span class="hint">…</span>`;
     body.innerHTML = html;
     scrollDown();
   };
 
   try {
-    let r;
-    try {
-      r = await api("/chat", { method: "POST", body: JSON.stringify(payload), signal: abortCtrl.signal });
-    } catch (e) {
-      // Some tags don't support the think flag: retry once without it
-      if ("think" in payload && /think/i.test(e.message)) {
-        delete payload.think;
-        r = await api("/chat", { method: "POST", body: JSON.stringify(payload), signal: abortCtrl.signal });
-      } else throw e;
-    }
+    const r = await api("/chat", { method: "POST", body: JSON.stringify(payload), signal: abortCtrl.signal });
     for await (const ev of ndjson(r)) {
-      if (ev.error) throw new Error(ev.error);
-      if (ev.message?.thinking) thinking += ev.message.thinking;
-      if (ev.message?.content) content += ev.message.content;
-      if (ev.done) last = ev;
+      if (ev.type === "error") throw new Error(ev.message);
+      if (ev.type === "thinking") thinking += ev.text;
+      if (ev.type === "content") { content += ev.text; addText(ev.text); }
+      if (ev.type === "notice") parts.push({ kind: "notice", text: ev.text });
+      if (ev.type === "tool_call") parts.push({ kind: "tool", name: ev.name, args: ev.arguments, result: null });
+      if (ev.type === "tool_result") {
+        const p = [...parts].reverse().find((x) => x.kind === "tool" && x.name === ev.name && x.result === null);
+        if (p) Object.assign(p, { result: ev.result, ok: ev.ok, seconds: ev.seconds });
+      }
+      if (ev.type === "done") { last = ev.stats; turnMessages = ev.messages; }
       paint();
     }
-    messages.push({ role: "assistant", content });
-    if (last?.eval_count && last?.eval_duration) {
-      const tps = (last.eval_count / (last.eval_duration / 1e9)).toFixed(1);
-      const d = await getLoaded(model).catch(() => null);
-      const load = (last.load_duration || 0) / 1e9;
-      const parts = [
+    // Keep tool calls and results in the history, so follow-up questions can refer to them
+    if (turnMessages && turnMessages.length) messages.push(...turnMessages);
+    else messages.push({ role: "assistant", content });
+    if (last && last.tokens) {
+      const d = last.ran_on;
+      const statParts = [
         d ? `<span class="dv ${d.kind}">${d.label}</span>` : "",
-        `${last.eval_count} tokens`,
-        `<b>${tps} tok/s</b>`,
-        load > 0.5 ? `model load ${load.toFixed(1)} s` : "",
+        `${last.tokens} tokens`,
+        `<b>${last.tokens_per_second} tok/s</b>`,
+        last.tool_rounds ? `${last.tool_rounds} tool round${last.tool_rounds > 1 ? "s" : ""}` : "",
+        last.load_seconds > 0.5 ? `model load ${last.load_seconds.toFixed(1)} s` : "",
       ].filter(Boolean);
-      el.insertAdjacentHTML("beforeend", `<div class="stats">${parts.join(" · ")}</div>`);
+      el.insertAdjacentHTML("beforeend", `<div class="stats">${statParts.join(" · ")}</div>`);
     }
   } catch (e) {
     if (e.name === "AbortError") {
@@ -976,6 +1152,14 @@ function bindSettings() {
   }
   $("benchBtn").addEventListener("click", runBench);
 
+  $("useTools").checked = !!settings.useTools;
+  $("useTools").addEventListener("change", (e) => { settings.useTools = e.target.checked; saveSettings(); renderToolsHint(); });
+  $("addHttpBtn").addEventListener("click", () => openEditor("http"));
+  $("addMcpBtn").addEventListener("click", () => openEditor("mcp"));
+  $("refreshToolsBtn").addEventListener("click", () => refreshTools(true));
+  $("toolSaveBtn").addEventListener("click", saveEditor);
+  $("toolCancelBtn").addEventListener("click", () => { $("toolEditor").hidden = true; editing = null; });
+
   $("systemPrompt").addEventListener("input", (e) => { settings.system = e.target.value; saveSettings(); });
   $("temperature").addEventListener("input", (e) => {
     settings.temperature = Number(e.target.value);
@@ -1020,10 +1204,9 @@ function autoGrow() {
   bindSettings();
   renderFilters();
   renderEmpty();
-  try { catalog = await (await fetch("/models.json", { cache: "no-cache" })).json(); }
-  catch { catalog = []; }
-  await refreshInstalled();
-  setInterval(refreshInstalled, 15000); // picks up the model-init download and other changes
+  await refreshModels();
+  refreshTools();
+  setInterval(refreshModels, 15000); // picks up the model-init download and other changes
 })();
 </script>
 </body>

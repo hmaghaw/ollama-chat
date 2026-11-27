@@ -1,12 +1,12 @@
 # Backend: Ollama on NVIDIA GPU
 
 Runs Ollama in Docker on the GPU and serves its API on `OLLAMA_PORT` (default **11434**).
-The chat UI is in the separate `frontend/` folder.
+The FastAPI server (`api/`) talks to it, and the chat UI (`frontend/`) talks to the API.
 
 ```
 backend/
 ├── docker-compose.yml   ollama + one-time model download
-├── .env                 port, model folder, default model, memory settings
+├── example.env          settings template: copy to .env (port, model folder, default model…)
 ├── models/              downloaded model files (location set by OLLAMA_MODELS_DIR)
 └── README.md
 ```
@@ -43,11 +43,14 @@ https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install
 docker run --rm --gpus all ubuntu nvidia-smi
 ```
 
-## 2. Start
+## 2. Create your settings and start
 ```bash
 cd backend
+cp example.env .env        # Windows: copy example.env .env
+# edit .env if needed
 docker compose up -d
 ```
+Without a `.env`, the default values are used. `.env` holds your own settings and isn't included in the code (see `.gitignore`).
 On first start, `model-init` downloads `DEFAULT_MODEL` (default `gemma3:4b`, 3.3 GB).
 
 Check it:
@@ -56,7 +59,7 @@ curl http://localhost:11434/api/version
 docker compose logs ollama | grep -i -E "cuda|gpu|compute"   # should list your GPU
 ```
 
-## Settings (`.env`)
+## Settings (`.env`, created from `example.env`)
 | Variable | Default | Meaning |
 |---|---|---|
 | `OLLAMA_PORT` | `11434` | Port on this server |
@@ -150,7 +153,7 @@ If it prints `CN=Kaspersky Anti-Virus Personal Root Certificate, O=AO Kaspersky 
 (Opening `https://registry.ollama.ai` in a browser shows "fault filter abort". That's normal: the site has no web page.)
 
 **2. Export Kaspersky's root certificate into `backend/certs/`.** Run this in PowerShell from the
-project folder (the one containing `backend` and `frontend`):
+project folder (the one containing `backend`, `api` and `frontend`):
 ```powershell
 $c = Get-ChildItem Cert:\LocalMachine\Root, Cert:\CurrentUser\Root |
      Where-Object { $_.Subject -like "*Kaspersky Anti-Virus Personal Root*" } |
@@ -204,9 +207,11 @@ OLLAMA_MODELS_DIR=C:/Users/<you>/.ollama/models
 
 ## Security
 Ollama has **no authentication**. Anyone who can reach the port can run, download and delete models.
-- UI on the same machine: you can set `OLLAMA_BIND=127.0.0.1`.
-- UI on another server: allow the port only from that server, e.g.
-  `sudo ufw allow from <ui-server-ip> to any port 11434 proto tcp`
+- The only thing that needs to reach Ollama is the **API server**.
+- API server on another machine: allow the port only from that machine, e.g.
+  `sudo ufw allow from <api-server-ip> to any port 11434 proto tcp`
+- API server on the same machine: block port 11434 from outside in your firewall.
+  `OLLAMA_BIND=127.0.0.1` can stop the API container from connecting, so test it before relying on it.
 
 ## Useful commands
 ```bash

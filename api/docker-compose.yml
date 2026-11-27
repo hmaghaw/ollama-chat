@@ -1,0 +1,31 @@
+# API server: FastAPI between the chat UI and Ollama, on its own port.
+# Start from this folder:  docker compose up -d --build
+# Swagger docs:            http://<this-server>:8000/docs
+name: local-chat-api
+
+services:
+  api:
+    build: .
+    image: local-chat-api:latest
+    container_name: local-chat-api
+    restart: unless-stopped
+    ports:
+      - "${API_BIND:-0.0.0.0}:${API_PORT:-8000}:8000"
+    environment:
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - API_KEY=${API_KEY:-}
+      - CORS_ORIGINS=${CORS_ORIGINS:-*}
+      - MAX_TOOL_ROUNDS=${MAX_TOOL_ROUNDS:-5}
+      - TOOL_TIMEOUT=${TOOL_TIMEOUT:-30}
+    extra_hosts:
+      # lets the container reach Ollama running on the same machine
+      - "host.docker.internal:host-gateway"
+    env_file:
+      # lets tool headers use ${MY_TOKEN}-style secrets defined in .env
+      - path: .env
+        required: false
+    volumes:
+      # edit models.json without rebuilding; changes show up on the next page refresh
+      - ./models.json:/app/models.json:ro
+      # tool settings (data/tools.json), kept across restarts and rebuilds
+      - ./data:/app/data

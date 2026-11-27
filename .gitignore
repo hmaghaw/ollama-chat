@@ -1,0 +1,24 @@
+# Local settings: copy example.env to .env in each folder
+.env
+**/.env
+
+# Downloaded model files (can be many GB)
+backend/models/*
+!backend/models/.gitkeep
+
+# Your network's root certificates (machine-specific)
+backend/certs/*
+!backend/certs/README.txt
+
+# API: build-time root certificates (machine-specific)
+api/certs/*
+!api/certs/README.txt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# API: your tool settings (may contain URLs/headers for your services)
+api/data/*
+!api/data/.gitkeep
