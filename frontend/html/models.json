@@ -1,0 +1,14 @@
+[
+  { "tag": "gemma3:4b",        "size": "3.3 GB",     "note": "Best all-rounder at this size, and it can read images", "vision": true },
+  { "tag": "qwen3:4b",         "size": "~2.5 GB",    "note": "Reasoning and general chat", "thinking": true },
+  { "tag": "llama3.2:3b",      "size": "~2.0 GB",    "note": "Fast general chat" },
+  { "tag": "phi4-mini",        "size": "~2.5 GB",    "note": "Reasoning and math" },
+  { "tag": "qwen2.5-coder:3b", "size": "1.9 GB",     "note": "Code completion" },
+  { "tag": "granite4.2:3b",    "size": "2.2 GB",     "note": "Business tasks and tool use" },
+  { "tag": "bonsai-2:4b",      "size": "1.6 GB",     "note": "Small and efficient" },
+  { "tag": "bonsai-2:9b",      "size": "3.2 GB",     "note": "A 9B model in a small file" },
+  { "tag": "lfm3:1.7b",        "size": "1.1–1.7 GB", "note": "Very fast, simple tasks" },
+  { "tag": "qwen3.5:0.8b",     "size": "~1 GB",      "note": "Tiny and very fast, for experiments", "thinking": true },
+  { "tag": "llama3.2:1b",      "size": "~1 GB",      "note": "Tiny and very fast, for experiments" },
+  { "tag": "gemma3:1b",        "size": "~1 GB",      "note": "Tiny and very fast, for experiments" }
+]

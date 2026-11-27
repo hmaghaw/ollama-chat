@@ -1,0 +1,47 @@
+# Backend: Ollama on the NVIDIA GPU, on its own port.
+# Start from this folder:  docker compose up -d
+name: ollama-backend
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    restart: unless-stopped
+    ports:
+      - "${OLLAMA_BIND:-0.0.0.0}:${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      # Model files live in a normal folder on the host (set OLLAMA_MODELS_DIR in .env).
+      # It holds manifests/ and blobs/ and can be moved or copied to another server.
+      - ${OLLAMA_MODELS_DIR:-./models}:/root/.ollama/models
+      # Extra trusted root certificates (antivirus / company proxy). Put .crt/.pem files in ./certs
+      - ./certs:/extra-certs:ro
+    environment:
+      - OLLAMA_HOST=0.0.0.0:11434
+      # Trust the normal system certificates plus anything in ./certs
+      - SSL_CERT_DIR=/etc/ssl/certs:/extra-certs
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}
+      - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-1}
+      - OLLAMA_ORIGINS=*
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # One-shot: pull the default model on first start
+  model-init:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    entrypoint: ["/bin/sh", "-c", "ollama pull ${DEFAULT_MODEL:-gemma3:4b}"]
+    restart: "no"

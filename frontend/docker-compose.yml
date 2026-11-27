@@ -1,0 +1,21 @@
+# Frontend: chat UI + model settings, on its own port.
+# Forwards /api calls to OLLAMA_URL (set in .env).
+# Start from this folder:  docker compose up -d
+name: ollama-frontend
+
+services:
+  frontend:
+    image: nginx:alpine
+    container_name: ollama-chat-ui
+    restart: unless-stopped
+    ports:
+      - "${UI_BIND:-0.0.0.0}:${UI_PORT:-8080}:80"
+    environment:
+      # nginx fills this into nginx.conf.template when the container starts
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      # lets the container reach a backend running on the same machine
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./html:/usr/share/nginx/html:ro
