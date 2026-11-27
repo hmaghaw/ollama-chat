@@ -461,6 +461,7 @@ async function getLoaded(tag) {
 
 async function refreshLoaded() {
   const el = $("devStatus");
+  if (loadingTag) return null;                   // keep showing "Loading…" until the preload finishes
   try {
     const d = await getLoaded();
     if (!d) {
@@ -624,6 +625,46 @@ function selectModel(tag) {
   renderModels();
   renderActiveSelect();
   updateComposerHint();
+  if (tag) preload(tag);
+}
+
+/* ---------- Preload: put the model in memory now, not at the first question ----------
+   A /api/generate request with no prompt just loads the model. It uses the same
+   num_ctx and GPU/CPU options as chat, so the first message doesn't trigger a reload. */
+let loadingTag = null;
+let preloadSeq = 0;
+
+async function preload(tag) {
+  if (!tag || !canChat(tag) || !installed.has(norm(tag))) return;
+  const seq = ++preloadSeq;
+  loadingTag = tag;
+  renderModels();
+  const st = $("devStatus");
+  st.className = "dev";
+  st.lastChild.textContent = `Loading ${tag} on ${settings.device.toUpperCase()}…`;
+  $("composerHint").textContent = `Loading ${tag}…`;
+  const t0 = performance.now();
+  try {
+    await api("/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        model: tag,
+        options: { num_ctx: Number(settings.numCtx), ...deviceOptions(settings.device) },
+      }),
+    });
+    if (seq !== preloadSeq) return;                // a newer load replaced this one
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    $("composerHint").textContent = `Model: ${tag} · ready (loaded in ${secs} s)`;
+  } catch (e) {
+    if (seq !== preloadSeq) return;
+    $("composerHint").textContent = `Could not load ${tag}: ${e.message}`;
+  } finally {
+    if (seq === preloadSeq) {
+      loadingTag = null;
+      renderModels();
+      refreshLoaded();
+    }
+  }
 }
 
 /* ============================================================
@@ -666,7 +707,9 @@ function renderModels() {
       el.insertAdjacentHTML("beforeend", `<div class="progress"><div style="width:${p.pct}%"></div></div><div class="pull-msg">${escapeHtml(p.msg)}</div>`);
     } else if (isInstalled) {
       actions.append(
-        btn(active ? "In use" : "Use", active ? "btn primary" : "btn", () => selectModel(tag), active),
+        loadingTag && norm(loadingTag) === norm(tag)
+          ? btn("Loading…", "btn primary", () => {}, true)
+          : btn(active ? "In use" : "Use", active ? "btn primary" : "btn", () => selectModel(tag), active),
         btn("✕", "btn danger", () => deleteModel(tag))
       );
       el.insertAdjacentHTML("beforeend", `<div class="pull-msg"></div>`);
@@ -711,7 +754,10 @@ function updateComposerHint() {
   const vision = capsOf(settings.model || "").has("vision");
   $("attachBtn").style.display = vision ? "" : "none";
   if (!vision) { pendingImages = []; renderAttachments(); }
-  $("composerHint").textContent = settings.model ? `Model: ${settings.model}` : "";
+  if (loadingTag) return;                        // don't overwrite "Loading…"
+  const hint = $("composerHint");
+  if (!settings.model) { hint.textContent = ""; return; }
+  if (!hint.textContent.startsWith(`Model: ${settings.model} `)) hint.textContent = `Model: ${settings.model}`;
 }
 
 /* ============================================================
@@ -925,8 +971,7 @@ function bindSettings() {
       settings.device = b.dataset.dev;
       saveSettings();
       renderDeviceSwitch();
-      refreshLoaded();
-      $("composerHint").textContent = `Model: ${settings.model || "—"} · ${settings.device.toUpperCase()} mode (the next reply reloads the model)`;
+      preload(settings.model);                   // reload now in the new mode
     });
   }
   $("benchBtn").addEventListener("click", runBench);
@@ -937,7 +982,11 @@ function bindSettings() {
     $("tempVal").textContent = settings.temperature.toFixed(2);
     saveSettings();
   });
-  $("numCtx").addEventListener("change", (e) => { settings.numCtx = Number(e.target.value); saveSettings(); });
+  $("numCtx").addEventListener("change", (e) => {
+    settings.numCtx = Number(e.target.value);
+    saveSettings();
+    preload(settings.model);                     // a new context size needs a reload, so do it now
+  });
   $("thinkToggle").addEventListener("change", (e) => { settings.think = e.target.checked; saveSettings(); });
   $("activeModel").addEventListener("change", (e) => selectModel(e.target.value));
 

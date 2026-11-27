@@ -60,6 +60,15 @@ After changing `.env`, run `docker compose up -d`. After editing `nginx.conf.tem
 - **Images**: the Image button appears only for models with Vision.
 - Settings are saved in your browser. Chat history only lasts for the current page session.
 
+## Model loading
+A model is loaded into memory **as soon as you pick it**, so your first question doesn't wait for it to load:
+- **Use** in Settings, or choosing a model in the top-bar dropdown → loads it now (the button shows *Loading…*)
+- Flipping **GPU | CPU** or changing the **Context window** → reloads it now with the new setting
+
+The preload uses the same settings as chat, so the first message doesn't trigger a second load.
+The status next to the GPU/CPU switch shows *Loading…*, then where the model ended up.
+Ollama unloads it after `OLLAMA_KEEP_ALIVE` without use (10 minutes by default, set in `backend/.env`).
+
 ## GPU or CPU
 **Top bar → `GPU | CPU` switch.** Chooses where the model runs for the next message.
 - **GPU** (default): Ollama puts as many model layers on the GPU as fit.
