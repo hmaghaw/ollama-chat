@@ -137,6 +137,62 @@ Partial downloads are kept, so a retry continues from where it stopped.
    docker compose logs -f model-init
    ```
 
+### Kaspersky (Windows), step by step
+Kaspersky scans HTTPS traffic by default, so this error is expected when it's installed.
+
+**1. Confirm Kaspersky is the cause.** In PowerShell:
+```powershell
+$r = [Net.HttpWebRequest]::Create("https://registry.ollama.ai/v2/")
+try { $r.GetResponse() | Out-Null } catch {}
+$r.ServicePoint.Certificate.Issuer
+```
+If it prints `CN=Kaspersky Anti-Virus Personal Root Certificate, O=AO Kaspersky Lab`, continue.
+(Opening `https://registry.ollama.ai` in a browser shows "fault filter abort". That's normal: the site has no web page.)
+
+**2. Export Kaspersky's root certificate into `backend/certs/`.** Run this in PowerShell from the
+project folder (the one containing `backend` and `frontend`):
+```powershell
+$c = Get-ChildItem Cert:\LocalMachine\Root, Cert:\CurrentUser\Root |
+     Where-Object { $_.Subject -like "*Kaspersky Anti-Virus Personal Root*" } |
+     Select-Object -First 1
+$pem = "-----BEGIN CERTIFICATE-----`r`n" +
+       [Convert]::ToBase64String($c.RawData, 'InsertLineBreaks') +
+       "`r`n-----END CERTIFICATE-----`r`n"
+Set-Content -Path .\backend\certs\kaspersky-root.crt -Value $pem -Encoding ascii
+Get-Content .\backend\certs\kaspersky-root.crt -TotalCount 2
+```
+The last line should print `-----BEGIN CERTIFICATE-----` and a line of Base-64 text.
+
+**3. Recreate Ollama so it picks up the certificate, then download:**
+```powershell
+cd backend
+docker compose up -d --force-recreate
+docker compose ps                                  # wait until ollama shows (healthy)
+docker exec -it ollama ollama pull gemma3:4b       # shows progress; ends with "success"
+```
+If `model-init` says `could not connect to ollama server`, it started before Ollama was ready.
+Run `docker compose up model-init` again, or use the `docker exec ... pull` command above.
+
+**If the pull then ends with `remove ...-partial-0: permission denied`:** the certificate fix worked, but
+Windows blocked deleting a temporary file. Usually Kaspersky (or OneDrive) has the new file open to scan or sync it.
+- Add the models folder to *Kaspersky → Settings → Security settings → Exclusions*.
+- Don't keep models under Desktop, Documents or OneDrive. Use e.g. `OLLAMA_MODELS_DIR=C:/ollama-models`.
+- Clear the stuck temporary files and pull again (finished pieces are kept):
+  ```powershell
+  docker compose down
+  Remove-Item .\models\blobs\*-partial* -ErrorAction SilentlyContinue
+  docker compose up -d
+  docker exec -it ollama ollama pull gemma3:4b
+  ```
+
+**4. When to redo this:** reinstalling or upgrading Kaspersky creates a new root certificate.
+If the x509 error comes back, repeat steps 2–3.
+
+**Alternative: an exclusion in Kaspersky.** Go to *Settings → Network settings → Encrypted connections scan*.
+Either select *Do not scan encrypted connections*, or add `registry.ollama.ai` and `*.r2.cloudflarestorage.com`
+as trusted addresses or exclusions. Then run `docker compose up -d --force-recreate`. Menu names vary between
+Kaspersky versions. The certificate method above works without changing Kaspersky's settings.
+
 **Fix B: turn off HTTPS scanning for Ollama.** In your antivirus, turn off encrypted-connection scanning,
 or exclude `registry.ollama.ai` and `*.r2.cloudflarestorage.com`, then run `docker compose up -d --force-recreate`.
 

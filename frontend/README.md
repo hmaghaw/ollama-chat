@@ -10,7 +10,7 @@ frontend/
 ├── nginx.conf.template   OLLAMA_URL is filled in at startup
 ├── html/
 │   ├── index.html        the chat app
-│   └── models.json       the model list shown in Settings
+│   └── models.json       the model list shown in Settings (with capabilities)
 └── README.md
 ```
 
@@ -51,20 +51,40 @@ Open `http://<this-server>:8080`. The green dot in Settings means it reached Oll
 After changing `.env`, run `docker compose up -d`. After editing `nginx.conf.template`, run `docker compose restart`.
 
 ## Using the UI
-- **Top bar**: choose the model for the next message, and see how much of the loaded model is on the GPU.
+- **Top bar**: choose the model for the next message. Each entry lists its capabilities (e.g. `qwen3:4b · tools, thinking, rag`). The bar also shows how much of the loaded model is on the GPU.
 - **Settings sidebar**:
   - Each model in `models.json` with **Pull** (with progress), **Use** and **✕ delete**
+  - **Capability badges** on every model, and **filter buttons** to show only models with that capability
   - *Pull another tag*: any model from the Ollama library
-  - System prompt, temperature, context window, and "show reasoning" for thinking models (qwen3)
-- **Images**: the Image button appears only for models marked `"vision": true` (gemma3:4b).
+  - System prompt, temperature, context window, and "show reasoning" for thinking models
+- **Images**: the Image button appears only for models with Vision.
 - Settings are saved in your browser. Chat history only lasts for the current page session.
+
+## Capability badges
+| Badge | Meaning |
+|---|---|
+| **Tools** | Function calling: the model can ask your app to run a tool (search, database, API). Needed for agents. |
+| **MCP** | Shown on every Tools model. MCP servers are a standard way to give models tools, and any tool-calling model can use them through an MCP client. It isn't a separate model feature. |
+| **RAG** | Context window of 32K tokens or more, enough to fit passages retrieved from your documents. Any chat model can do RAG; small context windows make it harder. |
+| **Embeddings** | Embedding model: turns text into vectors for document search (the retrieval half of RAG). Can't chat, so it's left out of the chat model picker. |
+| **Vision** | Reads attached images. |
+| **Thinking** | Can reason step by step before answering. |
+| **128K ctx** | Maximum context window. The amount actually used is the *Context window* setting. |
+
+**Where the badges come from:** for **installed** models, the UI asks Ollama (`/api/show`), so they're always accurate.
+For models **not yet pulled**, they come from `html/models.json`.
+
+> The badges show what each model **can** do. This chat page does plain chat, images and reasoning.
+> Tool calling, MCP and RAG need extra code (a tool runner, an MCP client, or a document index) on top.
 
 ## Changing the model list
 Edit `html/models.json` and refresh the page. No restart needed.
 ```json
-{ "tag": "gemma3:4b", "size": "3.3 GB", "note": "Reads images", "vision": true }
+{ "tag": "qwen3:4b", "size": "~2.5 GB", "ctx": 262144, "caps": ["tools", "thinking"], "note": "Reasoning and general chat" }
 ```
-Optional flags: `"vision": true` turns on image upload. `"thinking": true` turns on the reasoning toggle.
+- `caps`: any of `tools`, `vision`, `thinking`, `embedding`. MCP and RAG are worked out automatically.
+- `ctx`: maximum context window in tokens (used for the RAG badge and the `ctx` label).
+- Both are only used until the model is installed. After that, Ollama's own data takes over.
 
 ## Security
 The UI has no login, and anyone who can open it can pull and delete models on the backend.
