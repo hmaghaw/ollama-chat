@@ -9,6 +9,8 @@ rag-ollama/
 ├── rag.py             the script
 ├── .env               your settings (Ollama address, models, folders, chunking...)
 ├── example.env        template with the default settings; copy it to .env
+├── bench.py           benchmark all installed models
+├── bench_questions.json  benchmark questions with expected answers
 ├── requirements.txt   Python packages
 └── docs/              your documents (create this folder)
 ```
@@ -80,6 +82,61 @@ Any of these can also be set for a single run on the command line, which overrid
 ```bash
 CHAT_MODEL=qwen3:4b TOP_K=3 python rag.py
 ```
+
+## Benchmarking (`bench.py`)
+
+`bench.py` runs the same questions on every installed chat model and compares speed and accuracy.
+
+```bash
+python bench.py
+```
+
+What it does:
+
+1. Lists installed models from Ollama and skips embedding-only models such as `nomic-embed-text`.
+2. Retrieves the document chunks once per question, so every model gets exactly the same prompt.
+3. For each model: loads it (and records the load time), asks every question `BENCH_RUNS` times, then unloads it so the next model has the whole GPU.
+4. Prints a summary table and saves three files to `results/`:
+   - `bench-<time>-summary.csv`: one row per model
+   - `bench-<time>-runs.csv`: one row per question and run
+   - `bench-<time>-answers.md`: every model's answer to every question, side by side, for reading
+
+| Column | Meaning |
+|---|---|
+| `gpu_%` | Share of the model in VRAM. Below 100 means part of it runs on the CPU, which is much slower. |
+| `load_s` | Time to load the model into memory |
+| `accuracy` | Questions answered correctly (keyword check, see below) |
+| `gen_tok_s` | Generation speed in tokens per second (median) |
+| `prompt_tok_s` | How fast the prompt and context are read (median) |
+| `first_token_s` | Time until the answer starts (median) |
+| `answer_s` | Total time per answer (median) |
+
+Benchmark settings in `.env`:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `BENCH_QUESTIONS` | `bench_questions.json` | Questions file |
+| `BENCH_RUNS` | `1` | Repeats per question. Use 3 or more for steadier speed numbers. |
+| `BENCH_RAG` | `true` | `false` asks the bare question with no documents, to test general chat speed |
+| `BENCH_THINK` | `false` | Turns thinking on for models that support it. Slower, sometimes more accurate. |
+| `BENCH_MODELS` | empty (all) | Only test these, e.g. `qwen3:4b,gemma3` |
+| `BENCH_SKIP` | empty | Leave these out |
+| `BENCH_RESULTS_DIR` | `results` | Where reports are saved |
+
+The other settings (`NUM_CTX`, `TEMPERATURE`, `TOP_K`, `SYSTEM_PROMPT`...) are shared with `rag.py`, so the benchmark tests the setup you actually use.
+
+### Questions file
+
+Each question lists the words a correct answer must contain. `expect` is a list of groups: the answer must match **every** group, and a group matches if **any** of its alternatives appears as a whole word or phrase (not case-sensitive).
+
+```json
+{"question": "What are the Zamalek branch opening hours during Ramadan?",
+ "expect": [["9:00", "9 am", "9am"], ["11:00", "11 pm", "11pm"]]}
+```
+
+The keyword check is a quick guide, not a judge. A model can phrase a right answer in a way the check misses, or mention the right number in a wrong sentence. Read `answers.md` before deciding between close models.
+
+Press `Ctrl+C` during a run to stop and still save the results for the models finished so far.
 
 ## Testing it
 
