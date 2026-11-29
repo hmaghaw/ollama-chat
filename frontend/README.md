@@ -65,9 +65,24 @@ After changing `.env`, run `docker compose up -d`. After editing `nginx.conf.tem
   - Each model in `api/models.json` with **Pull** (with progress), **Use** and **✕ delete**
   - **Capability badges** on every model, and **filter buttons** to show only models with that capability
   - *Pull another tag*: any model from the Ollama library
-  - System prompt, temperature, context window, and "show reasoning" for thinking models
+  - Temperature, context window, and "show reasoning" for thinking models
 - **Images**: the Image button appears only for models with Vision.
 - Settings are saved in your browser. Chat history only lasts for the current page session.
+
+## System prompt
+The **System prompt** bar at the top of the chat sets how the model behaves for the whole conversation.
+It's sent before your messages with every request.
+- **Dropdown:** pick a saved prompt, or **None** for the model's default behaviour.
+- **Edit** (or click the text): change it. **Use** applies it to this chat only, **Save** updates the selected
+  saved prompt, **Save as new…** stores it under a new name, and **Delete** removes the saved prompt.
+  Ctrl+Enter applies, Esc cancels.
+- Edited text that isn't saved shows as **(edited)** or **Custom**. If you send a message while the editor is
+  open, the edited text is used.
+- **Changing it mid-conversation** adds a line in the chat ("System prompt changed to …"), and it applies from the next reply.
+  **New chat** keeps the current system prompt.
+
+Saved prompts are stored by the API (`api/data/prompts.json`), so they're the same in every browser.
+Your current choice is remembered in this browser.
 
 ## Model loading
 A model is loaded into memory **as soon as you pick it**, so your first question doesn't wait for it to load:

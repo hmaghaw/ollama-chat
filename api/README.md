@@ -12,6 +12,7 @@ api/
 ├── app/main.py         endpoints: models, chat (with the tool loop), speed test
 ├── app/tools.py        tools: built-ins, HTTP tools, MCP client
 ├── data/tools.json     your tool settings (created on first save, kept across restarts)
+├── data/prompts.json   saved system prompts (created on first use)
 ├── models.json         the model list shown in the UI (with capabilities)
 ├── requirements.txt    fastapi, uvicorn, httpx
 ├── Dockerfile
@@ -69,6 +70,8 @@ docker compose up -d
 | `GET` / `PUT` | `/api/tools/config` | Read or replace the tool settings (`data/tools.json`) |
 | `PATCH` | `/api/tools/{name}` | Switch a tool (or a whole MCP server) on or off: `{"enabled": false}` |
 | `POST` | `/api/tools/{name}/test` | Run one tool directly: `{"arguments": {...}}` |
+| `GET` / `POST` | `/api/prompts` | List saved system prompts / save a new one: `{"name": "...", "text": "..."}` |
+| `PUT` / `DELETE` | `/api/prompts/{id}` | Change or delete a saved prompt |
 
 ### Chat
 ```bash
@@ -111,6 +114,13 @@ Errors come back as `{"detail": "..."}` with a matching HTTP status:
 - `404`: model not found
 - `422`: invalid request body (the detail lists the fields)
 - `503`: Ollama not reachable (check `OLLAMA_URL`)
+
+## System prompts
+`/api/chat` takes the system prompt as `"system": "..."` and puts it before the conversation in **every** request,
+so the whole conversation follows it. Changing it mid-conversation applies from the next reply.
+
+Saved prompts are stored in `data/prompts.json`. The first time, four starter prompts are created
+(Helpful assistant, Short answers, Code reviewer, Translator English ↔ Arabic). Names must be unique.
 
 ## Tools
 Models with the **Tools** badge can call tools. Turn on **Settings → Tools → "Let models use tools"** in the UI,

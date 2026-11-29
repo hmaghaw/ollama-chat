@@ -1,0 +1,103 @@
+# Local RAG with Ollama
+
+A minimal "chat with your documents" script. It runs entirely on your machine using Ollama, with no vector database. All settings are in `.env`.
+
+## Files
+
+```
+rag-ollama/
+├── rag.py             the script
+├── .env               your settings (Ollama address, models, folders, chunking...)
+├── example.env        template with the default settings; copy it to .env
+├── requirements.txt   Python packages
+└── docs/              your documents (create this folder)
+```
+
+## How it works
+
+1. Reads every matching file in `DOCS_DIR` and splits it into chunks of `CHUNK_SIZE` characters, with neighboring chunks sharing `CHUNK_OVERLAP` characters.
+2. Turns each chunk into a vector with `EMBED_MODEL`.
+3. For each question, finds the `TOP_K` most similar chunks, skipping any that score below `MIN_SCORE`.
+4. Sends those chunks to `CHAT_MODEL`, with `SYSTEM_PROMPT` telling it to answer only from them and cite the file name.
+
+## Requirements
+
+- Python 3.9+
+- Ollama running locally or in Docker
+- About 3 GB of VRAM for the default models
+
+## Setup
+
+```bash
+# 1. Pull the models (if Ollama runs in Docker: docker exec -it <container> ollama pull ...)
+ollama pull nomic-embed-text
+ollama pull granite4.2:3b
+
+# 2. Install Python packages
+pip install -r requirements.txt
+
+# 3. Add your documents
+mkdir docs
+# copy .txt or .md files into docs/
+
+# 4. Create your settings file, then check at least OLLAMA_HOST and DOCS_DIR
+cp example.env .env          # Windows: copy example.env .env
+```
+
+## Usage
+
+```bash
+python rag.py
+```
+
+Type a question at the `Question:` prompt. Press `Ctrl+C` to quit. The script prints the answer, then the files the retrieved chunks came from.
+
+## Settings (`.env`)
+
+| Variable | Default | What it does |
+|---|---|---|
+| `OLLAMA_HOST` | `http://localhost:11434` | Ollama's address. Use `http://ollama:11434` (your service name) if the script runs in another container on the same Docker network. |
+| `OLLAMA_TIMEOUT` | `120` | Seconds to wait for Ollama before giving up |
+| `CHAT_MODEL` | `granite4.2:3b` | Model that writes the answer. Try `qwen3:4b` or `llama3.2:3b`. |
+| `EMBED_MODEL` | `nomic-embed-text` | Model that embeds chunks and questions |
+| `EMBED_DOC_PREFIX` / `EMBED_QUERY_PREFIX` | `"search_document: "` / `"search_query: "` | Prefixes required by `nomic-embed-text`. Set both to `""` for other embedding models such as `embeddinggemma-2`. |
+| `DOCS_DIR` | `./docs` | Documents folder. Relative paths are resolved from the script's folder. |
+| `FILE_EXTENSIONS` | `.txt,.md` | Comma-separated list of file types to load |
+| `RECURSIVE` | `true` | Also read files in subfolders |
+| `FILE_ENCODING` | `utf-8` | Text encoding of your files |
+| `CHUNK_SIZE` | `800` | Characters per chunk |
+| `CHUNK_OVERLAP` | `200` | Characters shared by neighboring chunks (must be smaller than `CHUNK_SIZE`) |
+| `TOP_K` | `4` | Chunks sent to the model per question (3–5 suits a 6 GB GPU) |
+| `MIN_SCORE` | `0.3` | Minimum similarity score; lower chunks are dropped. Set to `0` to keep all. |
+| `EMBED_BATCH_SIZE` | `32` | Chunks sent to Ollama per embedding request |
+| `NUM_CTX` | `8192` | Context window in tokens. Higher values use more VRAM. |
+| `TEMPERATURE` | `0.2` | Lower values give more literal answers |
+| `SYSTEM_PROMPT` | answer only from context... | Instructions given to the chat model |
+| `SHOW_SCORES` | `false` | Print each retrieved chunk with its similarity score |
+
+Any of these can also be set for a single run on the command line, which overrides `.env`:
+
+```bash
+CHAT_MODEL=qwen3:4b TOP_K=3 python rag.py
+```
+
+## Testing it
+
+- Ask something that's clearly in your docs. The answer should come from them and name the right file.
+- Ask something that isn't in your docs. The model should say it doesn't know.
+- Set `SHOW_SCORES=true` to see how relevant the retrieved chunks are, and use that to tune `MIN_SCORE`.
+- Compare chat models and chunk sizes on the same questions.
+
+## Troubleshooting
+
+- **`Can't reach Ollama`**: Ollama isn't running, or `OLLAMA_HOST` is wrong. If Ollama is in Docker, check that the container maps port `11434`.
+- **`model not found`**: pull the model first with `ollama pull <name>`.
+- **`No relevant passages found`**: lower `MIN_SCORE`, or check that the question matches what's in your documents.
+- **`Documents folder not found`**: create the folder, or fix `DOCS_DIR`.
+- **`Skipping <file>: not utf-8 text`**: the file uses a different encoding. Convert it or change `FILE_ENCODING`.
+- **Slow answers**: run `ollama ps` and check that it shows `100% GPU`. If it doesn't, lower `NUM_CTX` or use a smaller model.
+
+## Limitations
+
+- All documents are re-embedded every time the script starts. That's fine for a few dozen files. For more, store the vectors in Chroma or sqlite-vec.
+- Only plain text is supported. PDFs and Word files need converting to text first.

@@ -127,6 +127,20 @@
   .stats .dv { font-weight: 600; }
   .stats .dv.gpu { color: #2e7d5b; } .stats .dv.cpu { color: #b86a1e; } .stats .dv.mixed { color: #9a7a12; }
 
+  /* System prompt bar (top of the chat) */
+  .sysbar { border-bottom: 1px solid var(--line); background: var(--panel); padding: 8px 20px; }
+  .sys-row { max-width: 820px; margin: 0 auto; display: flex; align-items: center; gap: 10px; }
+  .sys-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); white-space: nowrap; }
+  .sys-row select { max-width: 230px; }
+  .sys-preview { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .sys-preview.none { font-style: italic; }
+  .sys-edit { max-width: 820px; margin: 8px auto 2px; }
+  .sys-edit textarea { width: 100%; min-height: 110px; resize: vertical; }
+  .sys-actions { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .sys-divider { max-width: 820px; margin: 4px auto 18px; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+  .sys-divider::before, .sys-divider::after { content: ""; flex: 1; border-top: 1px dashed var(--line); }
+  .sys-divider b { color: var(--ink); font-weight: 600; }
+
   /* Tools panel */
   .tool-group { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 12px 0 6px; display: flex; align-items: center; gap: 6px; }
   .tool-group .srv-status { text-transform: none; letter-spacing: 0; font-weight: 600; }
@@ -244,10 +258,6 @@
 
     <div class="section-title">Generation</div>
     <label class="field">
-      <span>System prompt</span>
-      <textarea id="systemPrompt" placeholder="You are a helpful assistant."></textarea>
-    </label>
-    <label class="field">
       <span>Temperature <b id="tempVal">0.7</b></span>
       <input type="range" id="temperature" min="0" max="2" step="0.05" value="0.7" />
     </label>
@@ -304,6 +314,26 @@
     <button class="btn" id="newChatBtn">New chat</button>
   </div>
 
+  <div class="sysbar" id="sysbar">
+    <div class="sys-row">
+      <span class="sys-label">System prompt</span>
+      <select id="promptSelect" title="Saved system prompts"></select>
+      <span class="sys-preview" id="sysPreview" title="Click to edit"></span>
+      <button class="btn" id="sysEditBtn">Edit</button>
+    </div>
+    <div class="sys-edit" id="sysEdit" hidden>
+      <textarea id="sysText" placeholder="e.g. You are a helpful assistant. Answer briefly and in plain language."></textarea>
+      <div class="sys-actions">
+        <button class="btn primary" id="sysApplyBtn" title="Use this text for the conversation">Use</button>
+        <button class="btn" id="sysSaveBtn" title="Update the selected saved prompt">Save</button>
+        <button class="btn" id="sysSaveAsBtn">Save as new…</button>
+        <button class="btn danger" id="sysDeleteBtn">Delete</button>
+        <button class="btn" id="sysCancelBtn">Cancel</button>
+        <span class="hint" id="sysMsg"></span>
+      </div>
+    </div>
+  </div>
+
   <div id="messages"></div>
 
   <div class="composer">
@@ -340,7 +370,7 @@ let pendingImages = [];       // base64 strings (no data: prefix)
 let abortCtrl = null;
 
 const settings = Object.assign(
-  { model: "", system: "", temperature: 0.7, numCtx: 4096, think: false, device: "gpu", useTools: false },
+  { model: "", system: "", temperature: 0.7, numCtx: 4096, think: false, device: "gpu", useTools: false, promptId: null },
   store.get("settings", {})
 );
 
@@ -923,6 +953,136 @@ async function removeConfigItem(kind, name) {
 }
 
 /* ============================================================
+   System prompt: pinned at the top of the chat, with saved prompts
+   GET/POST /api/prompts, PUT/DELETE /api/prompts/{id}
+   The text in use is settings.system; it's sent with every message.
+   ============================================================ */
+let prompts = [];
+
+async function loadPrompts() {
+  try { prompts = await (await api("/prompts")).json(); } catch { prompts = []; }
+  renderSysbar();
+}
+
+const savedPrompt = () => prompts.find((p) => p.id === settings.promptId) || null;
+
+function renderSysbar() {
+  const sel = $("promptSelect");
+  const saved = savedPrompt();
+  const edited = saved && saved.text !== settings.system;
+  sel.innerHTML = "";
+  sel.append(new Option("None", ""));
+  for (const p of prompts) sel.append(new Option(p.name + (p.id === settings.promptId && edited ? " (edited)" : ""), p.id));
+  if (!saved && settings.system) sel.append(new Option("Custom", "__custom"));
+  sel.value = saved ? saved.id : settings.system ? "__custom" : "";
+
+  const pv = $("sysPreview");
+  pv.textContent = settings.system || "None: the model uses its default behaviour";
+  pv.classList.toggle("none", !settings.system);
+  $("sysSaveBtn").disabled = !saved;
+  $("sysDeleteBtn").disabled = !saved;
+}
+
+// Use a system prompt from now on. Mid-conversation, mark the change in the chat.
+function applyPrompt(text, id) {
+  const changed = text !== settings.system;
+  settings.system = text;
+  settings.promptId = id;
+  saveSettings();
+  if (changed && messages.length) {
+    const name = savedPrompt() && savedPrompt().text === text ? savedPrompt().name : text ? "custom prompt" : "none";
+    const d = document.createElement("div");
+    d.className = "sys-divider";
+    d.innerHTML = `<span>System prompt changed to <b></b> · applies from the next reply</span>`;
+    d.querySelector("b").textContent = name;
+    $("messages").append(d);
+    scrollDown();
+  }
+  renderSysbar();
+}
+
+function openSysEdit() {
+  $("sysText").value = settings.system;
+  $("sysMsg").textContent = "";
+  $("sysEdit").hidden = false;
+  $("sysEditBtn").hidden = true;
+  $("sysText").focus();
+}
+
+function closeSysEdit() {
+  $("sysEdit").hidden = true;
+  $("sysEditBtn").hidden = false;
+}
+
+// If the editor is open with changes when a message is sent, use them
+function applyOpenDraft() {
+  if (!$("sysEdit").hidden && $("sysText").value !== settings.system) {
+    applyPrompt($("sysText").value, settings.promptId);
+    closeSysEdit();
+  }
+}
+
+async function saveSysPrompt() {
+  const saved = savedPrompt();
+  if (!saved) return saveSysPromptAs();
+  const text = $("sysText").value;
+  try {
+    const p = await (await api("/prompts/" + saved.id, {
+      method: "PUT", body: JSON.stringify({ name: saved.name, text }),
+    })).json();
+    prompts = prompts.map((x) => (x.id === p.id ? p : x));
+    applyPrompt(text, p.id);
+    closeSysEdit();
+  } catch (e) { $("sysMsg").textContent = "Couldn't save: " + e.message; }
+}
+
+async function saveSysPromptAs() {
+  const name = prompt("Name for this system prompt:", "");
+  if (!name || !name.trim()) return;
+  const text = $("sysText").value;
+  try {
+    const p = await (await api("/prompts", { method: "POST", body: JSON.stringify({ name: name.trim(), text }) })).json();
+    prompts.push(p);
+    applyPrompt(text, p.id);
+    closeSysEdit();
+  } catch (e) { $("sysMsg").textContent = "Couldn't save: " + e.message; }
+}
+
+async function deleteSysPrompt() {
+  const saved = savedPrompt();
+  if (!saved || !confirm(`Delete the saved prompt "${saved.name}"? The current chat keeps using its text.`)) return;
+  try {
+    await api("/prompts/" + saved.id, { method: "DELETE" });
+    prompts = prompts.filter((x) => x.id !== saved.id);
+    settings.promptId = null;
+    saveSettings();
+    renderSysbar();
+    closeSysEdit();
+  } catch (e) { $("sysMsg").textContent = "Couldn't delete: " + e.message; }
+}
+
+function bindSysbar() {
+  $("promptSelect").addEventListener("change", (e) => {
+    const v = e.target.value;
+    if (v === "__custom") return;
+    const p = prompts.find((x) => x.id === v);
+    applyPrompt(p ? p.text : "", p ? p.id : null);
+    if (!$("sysEdit").hidden) $("sysText").value = settings.system;
+  });
+  $("sysEditBtn").addEventListener("click", openSysEdit);
+  $("sysPreview").addEventListener("click", openSysEdit);
+  $("sysApplyBtn").addEventListener("click", () => { applyPrompt($("sysText").value, settings.promptId); closeSysEdit(); });
+  $("sysCancelBtn").addEventListener("click", closeSysEdit);
+  $("sysSaveBtn").addEventListener("click", saveSysPrompt);
+  $("sysSaveAsBtn").addEventListener("click", saveSysPromptAs);
+  $("sysDeleteBtn").addEventListener("click", deleteSysPrompt);
+  $("sysText").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("sysApplyBtn").click();
+    if (e.key === "Escape") closeSysEdit();
+  });
+}
+
+/* ============================================================
    Rendering: chat
    ============================================================ */
 function escapeHtml(s) {
@@ -961,6 +1121,7 @@ function renderEmpty() {
     <div class="empty">
       <h2>Chat with a local model</h2>
       <p>Pick a model at the top, or pull one from Settings. Everything runs on your own GPU through Ollama.</p>
+      <p>The <b>system prompt</b> above sets how the model behaves for the whole conversation. Pick a saved one or write your own.</p>
     </div>`;
 }
 
@@ -995,6 +1156,7 @@ function scrollDown() {
    Sending a message (streaming /api/chat)
    ============================================================ */
 async function send() {
+  applyOpenDraft();
   const text = $("input").value.trim();
   if ((!text && !pendingImages.length) || abortCtrl) return;
   if (!settings.model) { alert("Pull and select a model first (Settings)."); return; }
@@ -1133,7 +1295,6 @@ $("fileInput").addEventListener("change", async (e) => {
 function saveSettings() { store.set("settings", settings); }
 
 function bindSettings() {
-  $("systemPrompt").value = settings.system;
   $("temperature").value = settings.temperature;
   $("tempVal").textContent = Number(settings.temperature).toFixed(2);
   $("numCtx").value = String(settings.numCtx);
@@ -1160,7 +1321,6 @@ function bindSettings() {
   $("toolSaveBtn").addEventListener("click", saveEditor);
   $("toolCancelBtn").addEventListener("click", () => { $("toolEditor").hidden = true; editing = null; });
 
-  $("systemPrompt").addEventListener("input", (e) => { settings.system = e.target.value; saveSettings(); });
   $("temperature").addEventListener("input", (e) => {
     settings.temperature = Number(e.target.value);
     $("tempVal").textContent = settings.temperature.toFixed(2);
@@ -1202,10 +1362,12 @@ function autoGrow() {
    ============================================================ */
 (async function init() {
   bindSettings();
+  bindSysbar();
   renderFilters();
   renderEmpty();
   await refreshModels();
   refreshTools();
+  loadPrompts();
   setInterval(refreshModels, 15000); // picks up the model-init download and other changes
 })();
 </script>

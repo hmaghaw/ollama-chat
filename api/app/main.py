@@ -17,6 +17,10 @@ Endpoints (all under /api, interactive docs at /docs):
     PUT    /api/tools/config       replace the tool configuration
     PATCH  /api/tools/{name}       switch one tool on or off
     POST   /api/tools/{name}/test  run one tool with given arguments
+    GET    /api/prompts            saved system prompts
+    POST   /api/prompts            save a new system prompt
+    PUT    /api/prompts/{id}       change a saved prompt
+    DELETE /api/prompts/{id}       delete a saved prompt
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import asyncio
 import json
 import os
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
@@ -616,6 +621,94 @@ async def test_tool(name: str, body: ToolTest) -> dict[str, Any]:
     t0 = time.perf_counter()
     ok, result = await tl.run_tool(name, body.arguments, tools, cfg)
     return {"name": name, "ok": ok, "result": result, "seconds": round(time.perf_counter() - t0, 2)}
+
+
+# ---------------------------------------------------------------------------
+# Saved system prompts (data/prompts.json)
+# ---------------------------------------------------------------------------
+PROMPTS_PATH = tl.DATA_DIR / "prompts.json"
+
+STARTER_PROMPTS = [
+    {"name": "Helpful assistant",
+     "text": "You are a helpful, friendly assistant. Answer clearly and accurately. "
+             "If you don't know something, say so."},
+    {"name": "Short answers",
+     "text": "Answer in at most three sentences. No introductions, no summaries, no lists unless asked."},
+    {"name": "Code reviewer",
+     "text": "You are a senior software engineer reviewing code. Point out bugs first, then risky patterns, "
+             "then style. For each issue, quote the line and show the fix."},
+    {"name": "Translator (English ↔ Arabic)",
+     "text": "Translate the user's message. If it is in English, translate it to Arabic; if it is in Arabic, "
+             "translate it to English. Reply with the translation only."},
+]
+
+
+class PromptIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80, examples=["Short answers"])
+    text: str = Field(max_length=20000, examples=["Answer in at most three sentences."])
+
+
+class Prompt(PromptIn):
+    id: str
+
+
+def load_prompts() -> list[Prompt]:
+    if not PROMPTS_PATH.exists():
+        return [Prompt(id=uuid.uuid4().hex[:8], **p) for p in STARTER_PROMPTS]
+    return [Prompt.model_validate(p) for p in json.loads(PROMPTS_PATH.read_text(encoding="utf-8"))]
+
+
+def save_prompts(prompts: list[Prompt]) -> None:
+    tl.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = PROMPTS_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps([p.model_dump() for p in prompts], indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(PROMPTS_PATH)
+
+
+def _check_name(prompts: list[Prompt], name: str, skip_id: str | None = None) -> str:
+    name = name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="The name can't be empty")
+    if any(p.name.lower() == name.lower() and p.id != skip_id for p in prompts):
+        raise HTTPException(status_code=409, detail=f"A prompt called '{name}' already exists")
+    return name
+
+
+@api.get("/prompts", response_model=list[Prompt], tags=["prompts"])
+async def list_prompts() -> list[Prompt]:
+    """Saved system prompts. A few starter prompts are included until you save your own changes."""
+    prompts = load_prompts()
+    if not PROMPTS_PATH.exists():
+        save_prompts(prompts)          # keep the starter prompts' ids stable from now on
+    return prompts
+
+
+@api.post("/prompts", response_model=Prompt, status_code=201, tags=["prompts"])
+async def create_prompt(body: PromptIn) -> Prompt:
+    prompts = load_prompts()
+    p = Prompt(id=uuid.uuid4().hex[:8], name=_check_name(prompts, body.name), text=body.text)
+    save_prompts([*prompts, p])
+    return p
+
+
+@api.put("/prompts/{prompt_id}", response_model=Prompt, tags=["prompts"])
+async def update_prompt(prompt_id: str, body: PromptIn) -> Prompt:
+    prompts = load_prompts()
+    p = next((x for x in prompts if x.id == prompt_id), None)
+    if not p:
+        raise HTTPException(status_code=404, detail="Prompt not found")
+    p.name, p.text = _check_name(prompts, body.name, skip_id=prompt_id), body.text
+    save_prompts(prompts)
+    return p
+
+
+@api.delete("/prompts/{prompt_id}", tags=["prompts"])
+async def delete_prompt(prompt_id: str) -> dict[str, str]:
+    prompts = load_prompts()
+    if not any(p.id == prompt_id for p in prompts):
+        raise HTTPException(status_code=404, detail="Prompt not found")
+    save_prompts([p for p in prompts if p.id != prompt_id])
+    return {"deleted": prompt_id}
 
 
 app.include_router(api)
