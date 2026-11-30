@@ -17,7 +17,7 @@ rag-ollama/
 
 ## How it works
 
-1. Reads every matching file in `DOCS_DIR` and splits it into chunks of `CHUNK_SIZE` characters, with neighboring chunks sharing `CHUNK_OVERLAP` characters.
+1. Reads every matching file in `DOCS_DIR` and splits it into chunks of up to `CHUNK_SIZE` characters, with neighboring chunks sharing `CHUNK_OVERLAP` characters. Markdown files are split at headings first.
 2. Turns each chunk into a vector with `EMBED_MODEL`.
 3. For each question, finds the `TOP_K` most similar chunks, skipping any that score below `MIN_SCORE`.
 4. Sends those chunks to `CHAT_MODEL`, with `SYSTEM_PROMPT` telling it to answer only from them and cite the file name.
@@ -69,11 +69,13 @@ Type a question at the `Question:` prompt. Press `Ctrl+C` to quit. The script pr
 | `FILE_ENCODING` | `utf-8` | Text encoding of your files |
 | `CHUNK_SIZE` | `800` | Characters per chunk |
 | `CHUNK_OVERLAP` | `200` | Characters shared by neighboring chunks (must be smaller than `CHUNK_SIZE`) |
+| `CHUNK_BY_HEADINGS` | `true` | For Markdown files: start a new chunk at every heading, and put the heading at the top of each chunk. Keeps tables and rules with their section. Long sections are still cut at `CHUNK_SIZE`. |
 | `TOP_K` | `4` | Chunks sent to the model per question (3–5 suits a 6 GB GPU) |
 | `MIN_SCORE` | `0.3` | Minimum similarity score; lower chunks are dropped. Set to `0` to keep all. |
 | `EMBED_BATCH_SIZE` | `32` | Chunks sent to Ollama per embedding request |
 | `NUM_CTX` | `8192` | Context window in tokens. Higher values use more VRAM. |
 | `TEMPERATURE` | `0.2` | Lower values give more literal answers |
+| `NUM_PREDICT` | `512` | Maximum answer length in tokens. Stops a model that gets stuck repeating itself. `-1` means no limit. |
 | `SYSTEM_PROMPT` | answer only from context... | Instructions given to the chat model |
 | `SHOW_SCORES` | `false` | Print each retrieved chunk with its similarity score |
 
@@ -99,7 +101,7 @@ What it does:
 4. Prints a summary table and saves three files to `results/`:
    - `bench-<time>-summary.csv`: one row per model
    - `bench-<time>-runs.csv`: one row per question and run
-   - `bench-<time>-answers.md`: every model's answer to every question, side by side, for reading
+   - `bench-<time>-answers.md`: every model's answer to every question, side by side, with the chunks that were retrieved for it. If every model fails a question, check the retrieved chunks first.
 
 | Column | Meaning |
 |---|---|
@@ -107,9 +109,12 @@ What it does:
 | `load_s` | Time to load the model into memory |
 | `accuracy` | Questions answered correctly (keyword check, see below) |
 | `gen_tok_s` | Generation speed in tokens per second (median) |
-| `prompt_tok_s` | How fast the prompt and context are read (median) |
-| `first_token_s` | Time until the answer starts (median) |
+| `prompt_tok_s` | How fast the prompt and context are read (median, first run of each question only, because repeats reuse Ollama's prompt cache) |
+| `first_token_s` | Time until the answer starts (median, first runs only) |
 | `answer_s` | Total time per answer (median) |
+| `max_answer_s` | Slowest single answer. A big gap from `answer_s` means the model sometimes rambles or reasons at length. |
+| `answer_tokens` | Median answer length in tokens |
+| `cut_off` | Answers stopped by `NUM_PREDICT`. More than zero means the model sometimes runs on or loops. |
 
 Benchmark settings in `.env`:
 

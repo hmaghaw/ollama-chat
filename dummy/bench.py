@@ -73,11 +73,11 @@ def build_prompts(questions):
         scores = vecs @ rag.embed([rag.QUERY_PREFIX + q["question"]])[0]
         top = [i for i in np.argsort(scores)[::-1][:rag.TOP_K] if scores[i] >= rag.MIN_SCORE]
         context = "\n\n".join(f"[{chunks[i][0]}]\n{chunks[i][1]}" for i in top) or "(no matching passages)"
+        hits.append(", ".join(f"{chunks[i][0]} › {chunks[i][1].splitlines()[0].split(' > ')[-1][:50]} ({scores[i]:.2f})" for i in top) or "none")
         prompts.append([
             {"role": "system", "content": rag.SYSTEM_PROMPT},
             {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {q['question']}"},
         ])
-        hits.append(len(top))
     return prompts, hits
 
 
@@ -90,11 +90,12 @@ def gpu_share(name):
 
 
 def bench_model(name, caps, questions, prompts):
-    opts = {"num_ctx": rag.NUM_CTX, "temperature": rag.TEMPERATURE}
+    opts = {"num_ctx": rag.NUM_CTX, "temperature": rag.TEMPERATURE, "num_predict": rag.NUM_PREDICT}
     extra = {"think": THINK} if "thinking" in caps else {}
 
     t = time.perf_counter()
-    warm = client.generate(model=name, prompt="", keep_alive="5m")     # load into memory
+    # load with the same num_ctx as the questions; a different num_ctx would force a reload
+    warm = client.generate(model=name, prompt="", keep_alive="5m", options=opts)
     load_s = (g(warm, "load_duration", 0) or 0) / NS or (time.perf_counter() - t)
     gpu = gpu_share(name)
 
@@ -119,7 +120,10 @@ def bench_model(name, caps, questions, prompts):
                 "total_s": round((g(r, "total_duration", 0) or 0) / NS, 2),
                 "answer": answer.strip(),
             })
+            rows[-1]["hit_limit"] = rag.NUM_PREDICT > 0 and ev >= rag.NUM_PREDICT
             mark = "✓" if rows[-1]["correct"] else "✗"
+            if rows[-1]["hit_limit"]:
+                mark += " (cut off at NUM_PREDICT)"
             print(f"    Q{qi + 1:<2} {mark}  {rows[-1]['gen_tok_s'] or '-':>6} tok/s  {rows[-1]['total_s']:>6}s")
 
     client.generate(model=name, prompt="", keep_alive=0)               # unload to free VRAM
@@ -128,7 +132,11 @@ def bench_model(name, caps, questions, prompts):
 
 def summarize(name, size_gb, rows, load_s, gpu, n_questions):
     ok = [r for r in rows if "error" not in r]
-    med = lambda k: round(st.median([r[k] for r in ok if r[k] is not None]), 2) if ok else None
+    def med(k, rows_=None):
+        vals = [r[k] for r in (rows_ if rows_ is not None else ok) if r[k] is not None]
+        return round(st.median(vals), 2) if vals else None
+    # repeat runs reuse Ollama's cached prompt, which makes prompt speed look unrealistically high
+    first = [r for r in ok if r["run"] == 1]
     # a question counts as correct if the majority of its runs were correct
     by_q = {}
     for r in ok:
@@ -137,14 +145,16 @@ def summarize(name, size_gb, rows, load_s, gpu, n_questions):
     return {
         "model": name, "size_gb": round(size_gb, 1), "gpu_%": gpu, "load_s": load_s,
         "accuracy": f"{correct}/{n_questions}", "acc_pct": round(100 * correct / n_questions),
-        "gen_tok_s": med("gen_tok_s"), "prompt_tok_s": med("prompt_tok_s"),
-        "first_token_s": med("first_token_s"), "answer_s": med("total_s"),
+        "gen_tok_s": med("gen_tok_s"), "prompt_tok_s": med("prompt_tok_s", first),
+        "first_token_s": med("first_token_s", first), "answer_s": med("total_s"),
+        "answer_tokens": med("gen_tokens"), "max_answer_s": max((r["total_s"] for r in ok), default=None),
+        "cut_off": sum(1 for r in ok if r.get("hit_limit")),
         "errors": len(rows) - len(ok),
     }
 
 
 def print_table(summary):
-    cols = ["model", "size_gb", "gpu_%", "load_s", "accuracy", "gen_tok_s", "prompt_tok_s", "first_token_s", "answer_s", "errors"]
+    cols = ["model", "size_gb", "gpu_%", "load_s", "accuracy", "gen_tok_s", "prompt_tok_s", "first_token_s", "answer_s", "max_answer_s", "answer_tokens", "cut_off", "errors"]
     w = {c: max(len(c), *(len(str(s[c])) for s in summary)) for c in cols}
     print("\n" + "  ".join(c.ljust(w[c]) for c in cols))
     print("  ".join("-" * w[c] for c in cols))
@@ -161,25 +171,26 @@ def write_reports(summary, all_rows, questions, hits, stamp):
         w.writeheader(); w.writerows(summary)
 
     fields = ["model", "q", "run", "correct", "gen_tokens", "gen_tok_s", "prompt_tokens",
-              "prompt_tok_s", "first_token_s", "total_s", "error", "answer"]
+              "prompt_tok_s", "first_token_s", "total_s", "hit_limit", "error", "answer"]
     with open(f"{base}-runs.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader(); w.writerows(all_rows)
 
     lines = [f"# Benchmark {stamp}", "",
              f"Mode: {'RAG' if USE_RAG else 'plain chat'} · runs per question: {RUNS} · "
-             f"num_ctx: {rag.NUM_CTX} · temperature: {rag.TEMPERATURE} · thinking: {THINK}", "",
-             "| Model | Accuracy | Gen tok/s | First token (s) | Answer time (s) | GPU % |",
-             "|---|---|---|---|---|---|"]
+             f"num_ctx: {rag.NUM_CTX} · num_predict: {rag.NUM_PREDICT} · temperature: {rag.TEMPERATURE} · thinking: {THINK}", "",
+             "| Model | Accuracy | Gen tok/s | First token (s) | Answer time (s) | Slowest answer (s) | Answer tokens | GPU % |",
+             "|---|---|---|---|---|---|---|---|"]
     for s in summary:
-        lines.append(f"| {s['model']} | {s['accuracy']} | {s['gen_tok_s']} | {s['first_token_s']} | {s['answer_s']} | {s['gpu_%']} |")
+        lines.append(f"| {s['model']} | {s['accuracy']} | {s['gen_tok_s']} | {s['first_token_s']} | {s['answer_s']} | {s['max_answer_s']} | {s['answer_tokens']} | {s['gpu_%']} |")
     for qi, q in enumerate(questions, 1):
         lines += ["", f"## Q{qi}. {q['question']}"]
         if hits:
-            lines.append(f"_Chunks retrieved: {hits[qi - 1]}_")
+            lines.append(f"_Retrieved: {hits[qi - 1]}_")
         for r in all_rows:
             if r["q"] == qi and r["run"] == 1:
-                mark = "error" if "error" in r else ("✓" if r["correct"] else "✗")
+                runs = [x for x in all_rows if x["model"] == r["model"] and x["q"] == qi and "error" not in x]
+                mark = "error" if "error" in r else f"{sum(x['correct'] for x in runs)}/{len(runs)} runs correct"
                 text = r.get("answer") or r.get("error", "")
                 lines.append(f"\n**{r['model']}** {mark}\n\n> " + text.replace("\n", "\n> "))
     Path(f"{base}-answers.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -32,11 +32,13 @@ RECURSIVE = env("RECURSIVE", "true", bool)
 ENCODING = env("FILE_ENCODING", "utf-8")
 CHUNK_SIZE = env("CHUNK_SIZE", 800, int)
 CHUNK_OVERLAP = env("CHUNK_OVERLAP", 200, int)
+CHUNK_BY_HEADINGS = env("CHUNK_BY_HEADINGS", "true", bool)
 TOP_K = env("TOP_K", 4, int)
 MIN_SCORE = env("MIN_SCORE", 0.3, float)
 BATCH = env("EMBED_BATCH_SIZE", 32, int)
 NUM_CTX = env("NUM_CTX", 8192, int)
 TEMPERATURE = env("TEMPERATURE", 0.2, float)
+NUM_PREDICT = env("NUM_PREDICT", 512, int)     # max answer tokens; stops runaway answers (-1 = no limit)
 SYSTEM_PROMPT = env(
     "SYSTEM_PROMPT",
     "Answer ONLY from the provided context. If the answer is not in the context, "
@@ -53,12 +55,34 @@ if not DOCS_DIR.is_absolute():
 client = Client(host=OLLAMA_HOST, timeout=OLLAMA_TIMEOUT)
 
 
+def split_sections(text):
+    """Split Markdown into (heading_path, body) at '#' headings."""
+    sections, path, body = [], [], []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#") and line.lstrip("# ").strip():
+            if "".join(body).strip():
+                sections.append((" > ".join(path), "\n".join(body).strip()))
+            level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+            path = path[:level - 1] + [line.lstrip("# ").strip()]
+            body = []
+        else:
+            body.append(line)
+    if "".join(body).strip():
+        sections.append((" > ".join(path), "\n".join(body).strip()))
+    return sections
+
+
+def window(text):
+    """Cut text into CHUNK_SIZE pieces that overlap by CHUNK_OVERLAP."""
+    step = CHUNK_SIZE - CHUNK_OVERLAP
+    return [text[i:i + CHUNK_SIZE].strip() for i in range(0, max(len(text) - CHUNK_OVERLAP, 1), step)]
+
+
 def load_chunks():
     if not DOCS_DIR.is_dir():
         sys.exit(f"Documents folder not found: {DOCS_DIR} (set DOCS_DIR in .env)")
     files = DOCS_DIR.rglob("*") if RECURSIVE else DOCS_DIR.glob("*")
     chunks = []
-    step = CHUNK_SIZE - CHUNK_OVERLAP
     for path in sorted(p for p in files if p.is_file() and p.suffix.lower() in EXTENSIONS):
         try:
             text = path.read_text(encoding=ENCODING)
@@ -66,10 +90,15 @@ def load_chunks():
             print(f"Skipping {path.name}: not {ENCODING} text")
             continue
         name = str(path.relative_to(DOCS_DIR))
-        for i in range(0, max(len(text) - CHUNK_OVERLAP, 1), step):
-            piece = text[i:i + CHUNK_SIZE].strip()
-            if piece:
-                chunks.append((name, piece))
+        if CHUNK_BY_HEADINGS and path.suffix.lower() in (".md", ".markdown"):
+            # one chunk per section; long sections are windowed. Each chunk starts
+            # with its heading path so the embedding knows what the section is about.
+            for heading, body in split_sections(text):
+                for piece in window(body):
+                    if piece:
+                        chunks.append((name, f"{heading}\n\n{piece}" if heading else piece))
+        else:
+            chunks.extend((name, piece) for piece in window(text) if piece)
     if not chunks:
         sys.exit(f"No {', '.join(sorted(EXTENSIONS))} files with text found in {DOCS_DIR}")
     return chunks
@@ -113,7 +142,7 @@ def main():
         context = "\n\n".join(f"[{chunks[i][0]}]\n{chunks[i][1]}" for i in top)
         r = client.chat(
             model=CHAT_MODEL,
-            options={"num_ctx": NUM_CTX, "temperature": TEMPERATURE},
+            options={"num_ctx": NUM_CTX, "temperature": TEMPERATURE, "num_predict": NUM_PREDICT},
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {q}"},
